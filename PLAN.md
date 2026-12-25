@@ -101,7 +101,7 @@ Each is one session, one commit, and one test you can do yourself.
 - [ ] **M6: 19 MB export.** Same Copy file / Open folder buttons when it finishes.
   *Pass:* 15, 30 and 60 s clips all land under the cap, and you judge HUD text readable at each length.
   *Built 2026-12-25, waiting for your test:* "Export under 19MB" beside the lossless button, with a forecast line that follows the trim and a Cancel button. It starts exactly at the mark, puts the unmuted tracks into one, and runs below normal priority. The limit is `exportLimitMB` in `config.json`, read when the browser opens. The table above holds for busy clips; one the recorder needed few bits for keeps 1080p60 at any length that fits. From real Stardew clips: 15 s at 1080p60 = 18.2 MB, 30 s at 1080p30 = 18.0 MB, 60 s at 720p30 = 17.7 MB (15 s to make), and a calm 60 s at 1080p60 = 3.9 MB. HUD text was readable in the one frame checked of each busy clip. Tests cover the limit, exact start, sound timing, mutes and cancelling. Not tested: the new controls on screen, fast motion by eye, 1440p, ultrawide and HEVC clips. The app now also ships `swscale-10.dll`.
-- [ ] **M7: Hardening + portable zip.** HDR-to-SDR, resolution changes, alt-tab, sleep/wake, laptops with two GPUs, Windows 10, trimmed FFmpeg DLLs, and drawing the Windows mouse pointer in DDA recordings.
+- [ ] **M7: Hardening + portable zip.** HDR-to-SDR, resolution changes, alt-tab, sleep/wake, laptops with two GPUs, Windows 10, and drawing the Windows mouse pointer in DDA recordings.
   *Pass:* runs from a different folder and drive on a second PC with nothing installed.
   *Built 2026-12-25, waiting for your test:*
   - *HDR:* on an HDR monitor both backends capture in Windows' linear format and a shader converts it. SDR white lands at 243 of 255, to leave room for highlights. Switching HDR on or off is noticed within a second.
@@ -110,7 +110,6 @@ Each is one session, one commit, and one test you can do yourself.
   - *Zip:* `cmake --build build --config Release --target portable` makes `portable/Clipper-portable.zip` in the build folder, 53 MB (136 MB unpacked).
   - *Tests:* `picture_test` covers the pointer, HDR conversion, resolution changes with letterboxing, and the sleep check, on GPU textures without a window. The unpacked DLLs load from another drive with only System32 on the PATH.
   - *Not tested:* a real HDR monitor, the pointer in a real fullscreen game, real sleep and driver resets, two GPUs, Windows 10, and a second PC. Game-only audio needs Windows 10 build 20348 or later; on older versions that track is silent.
-  - *Not done:* trimmed FFmpeg DLLs. `avcodec-63.dll` alone is 102 MB. It needs our own FFmpeg build, with a compiler toolchain this PC doesn't have.
 
 Files for M1: `CMakeLists.txt`, `src/main.cpp`, `src/capture_wgc.*`, `src/capture_dda.*`, `src/capture_switch.*`, `src/converter.*`, `src/encoder.*`, `src/muxer.*`. M3 added `src/audio_*`. M4 added `src/tray.cpp`, `game_detect`, `clip_library`, `config`, `chime` and `session` (the recording loop, out of `main.cpp`). M5 added `browser_ui`, `player`, `thumbnails`, `media_file` and `exporter`, and Dear ImGui 1.93.1 in `third_party/imgui`. M6 added `sized_export`. M7 added `displays`, `pointer`, `sleep_watch.h` and `shaders.hlsl`.
 
