@@ -58,6 +58,10 @@ static void detection(const fs::path& tmp) {
     d.addKnownExe(L"C:\\Program Files (x86)\\Overwatch\\_retail_\\Overwatch.exe");
     d.addKnownExe(L"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe");
     d.addKnownExe(L"C:\\Games\\solo.exe");
+    const std::wstring agent = L"\"C:\\ProgramData\\Battle.net\\Agent\\Blizzard Uninstaller.exe\" --lang=enUS ";
+    d.addBattleNet(agent + L"--uid=fenris --displayname=\"Diablo IV\"", L"C:\\Program Files (x86)\\Diablo IV", L"Diablo IV");
+    d.addBattleNet(agent + L"--uid=battle.net --displayname=\"Battle.net\"", L"C:\\Battle.net", L"Battle.net");
+    d.addBattleNet(L"C:\\Tools\\unins000.exe", L"C:\\Tools", L"Some tool");
     Config c;
     const auto is = [&](const std::wstring& exe, const wchar_t* game) {
         const auto g = d.resolve(exe, c);
@@ -79,6 +83,11 @@ static void detection(const fs::path& tmp) {
     is(L"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", nullptr);
     is(L"C:\\Program Files\\VideoLAN\\VLC\\vlc.exe", nullptr);
     is(L"C:\\Program Files\\Other\\thing.exe", nullptr);
+    is(L"C:\\Program Files (x86)\\Diablo IV\\Diablo IV.exe", L"Diablo IV");
+    is(L"C:\\Program Files (x86)\\Diablo IV\\BlizzardError.exe", nullptr);
+    is(L"C:\\Battle.net\\Battle.net.exe", nullptr);
+    is(L"C:\\Battle.net\\Helper.exe", nullptr);
+    is(L"C:\\Tools\\tool.exe", nullptr);
     is(L"C:\\Games\\solo.exe", L"solo");
     is(L"C:\\Games\\other.exe", nullptr);  // shares a folder with a game, nothing more
     is(L"D:\\SteamLibrary\\steamapps\\common\\wallpaper_engine\\wallpaper64.exe", nullptr);
@@ -144,7 +153,14 @@ static void library(const fs::path& root) {
     CHECK(ClipLibrary(inner).damaged() && fs::exists(inner / L"clips.json.damaged"));
 }
 
-int main() {
+// With paths: only prints which game each is, going by what is installed here.
+int wmain(int argc, wchar_t** argv) {
+    if (argc > 1) {
+        GameDetector d;
+        d.scan();
+        for (int i = 1; i < argc; ++i) printf("%ls -> %ls\n", argv[i], d.resolve(argv[i], {}).value_or(L"(none)").c_str());
+        return 0;
+    }
     winrt::init_apartment();
     const fs::path tmp = fs::canonical(fs::temp_directory_path()) / (L"clipper-test-" + std::to_wstring(GetCurrentProcessId()));
     try {

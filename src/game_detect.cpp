@@ -28,7 +28,7 @@ static const Names kNotGames = {
     L"battle.net launcher.exe", L"eadesktop.exe", L"ealauncher.exe", L"origin.exe", L"upc.exe", L"ubisoftconnect.exe",
     L"xboxpcapp.exe", L"playnite.desktopapp.exe", L"playnite.fullscreenapp.exe", L"minecraftlauncher.exe",
     L"riot client.exe", L"riotclientux.exe", L"riotclientservices.exe", L"leagueclient.exe", L"leagueclientux.exe",
-    L"crashreportclient.exe", L"unitycrashhandler32.exe", L"unitycrashhandler64.exe",
+    L"crashreportclient.exe", L"unitycrashhandler32.exe", L"unitycrashhandler64.exe", L"blizzarderror.exe",
 };
 
 // Steam installs that aren't games.
@@ -193,6 +193,20 @@ void GameDetector::scanGog() {
             addInstall(regText(HKEY_LOCAL_MACHINE, key, L"path"), regText(HKEY_LOCAL_MACHINE, key, L"gameName"));
 }
 
+// One entry of Windows' installed programs. Battle.net's own uninstaller marks its games.
+void GameDetector::addBattleNet(const std::wstring& uninstall, const std::wstring& folder, const std::wstring& name) {
+    const std::wstring u = lower(uninstall);
+    if (u.find(L"\\battle.net\\agent\\") == std::wstring::npos) return;
+    if (u.find(L"--uid=battle.net ") != std::wstring::npos) return;  // the launcher itself
+    addInstall(folder, name);
+}
+
+void GameDetector::scanBattleNet() {
+    for (const auto& key : regKeys(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"))
+        addBattleNet(regText(HKEY_LOCAL_MACHINE, key, L"UninstallString"),
+                     regText(HKEY_LOCAL_MACHINE, key, L"InstallLocation"), regText(HKEY_LOCAL_MACHINE, key, L"DisplayName"));
+}
+
 // The list behind Game Mode and the Game Bar.
 void GameDetector::scanWindows() {
     for (const auto& key : regKeys(HKEY_CURRENT_USER, L"System\\GameConfigStore\\Children"))
@@ -208,6 +222,7 @@ void GameDetector::scan() {
     if (const auto data = knownFolder(FOLDERID_ProgramData); !data.empty())
         scanEpic(fs::path(data) / L"Epic" / L"EpicGamesLauncher" / L"Data" / L"Manifests");
     scanGog();
+    scanBattleNet();
     scanWindows();
 }
 

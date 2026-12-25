@@ -11,7 +11,7 @@
 // game's folder is that game.
 class GameDetector {
 public:
-    void scan();  // reads what Steam, Epic, GOG and Windows have on record
+    void scan();  // reads what Steam, Epic, GOG, Battle.net and Windows have on record
 
     // The game's name, or nothing if it isn't one. `rules` win over everything.
     std::optional<std::wstring> resolve(const std::wstring& exePath, const Config& rules) const;
@@ -24,12 +24,14 @@ public:
     void addKnownExe(const std::wstring& exePath);
     void scanSteam(const std::filesystem::path& steam);
     void scanEpic(const std::filesystem::path& manifests);
+    void addBattleNet(const std::wstring& uninstall, const std::wstring& folder, const std::wstring& name);
 
 private:
     struct Install {
         std::wstring root, name;  // root: lower case, ends in a backslash
     };
     void scanGog();
+    void scanBattleNet();
     void scanWindows();
 
     std::vector<Install> installs_;
