@@ -3,7 +3,7 @@
 ## Context
 You want a small, local-only replay clipper: a RAM-only buffer, a save hotkey, separate game and mic tracks, per-game folders, quick trimming, and an export under 19 MB with readable text. It must run on any PC, whatever the GPU vendor, monitor or drive letter. The project folder is empty, so this is a fresh build.
 
-**Status:** M0 was skipped by choice; its capture and overhead checks still need doing with the M1 build. Until then, exclusive-fullscreen capture is unproven here.
+**Status:** M0 is partly done (see its result). True exclusive fullscreen, OpenGL games and the fps cost are still unproven.
 
 ## Decision: native WGC + hardware encoding, not libobs
 
@@ -72,6 +72,7 @@ Each is one session, one commit, and one test you can do yourself.
   - *Reading a failure:* start capture once the game is already fullscreen. If FFmpeg stops only on alt-tab, that may be FFmpeg not recreating the session, so restart it and retest. Repeated loss during steady gameplay is a real fail and means libobs.
   - *Overhead:* same game scene with no capture, `gfxcapture` (borderless) and `ddagrab` (exclusive), output discarded. Pass: average fps drops 3% or less, 1% lows drop 5% or less, no visible stutter or VRR flicker.
   - You supply the games and the frame-time numbers.
+  - *Partial result 2026-12-25:* osu!lazer (DX11, Fullscreen, 1080p500, second monitor active), 80 s in its menus. DDA held with 0 lost sessions, recovered from every alt-tab, and recorded no desktop. Windows did not report it as D3D exclusive. Still open: a 5-minute run in real gameplay, an OpenGL game, and the fps cost. Decision: stay native; test these with the M2 build.
 - [x] **M1: Capture core.** Console build with both backends and automatic switching: pick a window, detect the encoder, record to MP4.
   *Pass:* native resolution, steady 60 fps, each encoder on this PC plus x264 can be forced, and one recording survives borderless to exclusive to alt-tab and back without showing the desktop.
   *Tested 2026-12-25 (RX 9070 XT, Windows 11 26H2):* h264_amf, hevc_amf and libx264 at 60 fps; DX11 and OpenGL test windows through windowed, fullscreen, minimized and back with no desktop frames. WGC alone also captured those windows, so they do not prove true exclusive fullscreen: that is still M0, with a real game. NVENC, QSV, two-GPU and Windows 10 paths are untested.
