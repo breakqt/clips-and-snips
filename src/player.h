@@ -27,6 +27,10 @@ public:
     const std::vector<double>& keyframes() const { return keyframes_; }
     std::deque<Track>& tracks() { return tracks_; }
 
+    // Peak at t in dBFS, falling 40 dB a second after a loud moment. -1: what is heard, all unmuted tracks together.
+    static constexpr float kQuiet = -60;
+    float level(int track, double t) const;
+
     void play(double stopAt);
     void pause();
     void seek(double t);

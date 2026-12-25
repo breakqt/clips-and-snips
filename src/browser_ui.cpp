@@ -709,6 +709,19 @@ private:
         dl->PopClipRect();
     }
 
+    void drawMeter(ImVec2 a, ImVec2 b, float level, bool dim) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(a, b, IM_COL32(48, 50, 56, 255));
+        const auto x = [&](float db) { return a.x + (b.x - a.x) * (1 - db / Player::kQuiet); };
+        const int alpha = dim ? 90 : 255;
+        const auto part = [&](float from, float to, ImU32 colour) {
+            if (level > from) dl->AddRectFilled({x(from), a.y}, {x(std::min(level, to)), b.y}, colour);
+        };
+        part(Player::kQuiet, -12, IM_COL32(80, 190, 110, alpha));
+        part(-12, -3, IM_COL32(235, 190, 70, alpha));
+        part(-3, 0, IM_COL32(230, 70, 70, alpha));
+    }
+
     void drawEditor() {
         const auto item = std::find_if(items_.begin(), items_.end(), [&](const Item& i) { return i.file == selected_; });
         const float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
@@ -730,7 +743,7 @@ private:
 
         // Everything below the picture has a fixed height; the picture gets the rest.
         const float rowH = ImGui::GetFrameHeightWithSpacing();
-        const float below = 46 * scale_ + rowH * 5 + ImGui::GetTextLineHeightWithSpacing() * 2;
+        const float below = 50 * scale_ + ImGui::GetStyle().ItemSpacing.y + rowH * 5 + ImGui::GetTextLineHeightWithSpacing() * 2;
         const ImVec2 room{ImGui::GetContentRegionAvail().x, std::max(80 * scale_, ImGui::GetContentRegionAvail().y - below)};
         const ImVec2 at = ImGui::GetCursorScreenPos();
         if (ImGui::InvisibleButton("picture", room)) playPause();
@@ -765,6 +778,7 @@ private:
         ImGui::AlignTextToFramePadding();
         if (player_->tracks().empty()) ImGui::TextDisabled("No sound in this clip");
         else ImGui::TextUnformatted("Sound:");
+        const double heard = player_->playing() ? player_->position() : player_->shownFrame().first;
         int unmuted = 0;
         for (size_t i = 0; i < player_->tracks().size(); ++i) {
             auto& t = player_->tracks()[i];
@@ -774,7 +788,22 @@ private:
             if (ImGui::Checkbox(t.title.c_str(), &on)) t.muted = !on;
             ImGui::PopID();
             unmuted += on;
+            const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+            drawMeter({a.x, b.y + 2 * scale_}, {b.x, b.y + 6 * scale_}, player_->level(int(i), heard), !on);
         }
+        if (!player_->tracks().empty()) {
+            // What is heard, in the rest of the row.
+            ImGui::SameLine(0, 16 * scale_);
+            const ImVec2 a = ImGui::GetCursorScreenPos(), size{ImGui::GetContentRegionAvail().x, ImGui::GetFrameHeight()};
+            if (size.x > 60 * scale_) {
+                ImGui::Dummy(size);
+                ImGui::SetItemTooltip("Volume of everything that isn't muted. Yellow from -12 dB, red from -3 dB.");
+                drawMeter({a.x, a.y + size.y * 0.25f}, {a.x + size.x, a.y + size.y * 0.75f}, player_->level(-1, heard), false);
+            } else {
+                ImGui::NewLine();
+            }
+        }
+        ImGui::Dummy({0, 4 * scale_});
 
         const double start = snapToKeyframe(player_->keyframes(), in_);
         std::string text = "Exports " + clock(start) + " to " + clock(out_) + " (" + clock(out_ - start) + ")";

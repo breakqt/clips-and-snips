@@ -70,6 +70,10 @@ int wmain(int argc, wchar_t** argv) {
         printf("played 3 s in %.2f s, %d pictures, at most %.0f ms off the clock\n", took, pictures, lag * 1000);
         CHECK(!p.playing() && std::abs(took - 3) < 0.25 && lag < 0.06);
         for (auto& t : p.tracks()) CHECK(t.ready > (p.duration() - 0.2) * 48000);
+        for (size_t i = 0; i < p.tracks().size(); ++i) printf("track %zu at the middle: %.1f dB\n", i, p.level(int(i), mid));
+        CHECK(p.level(-1, mid) == Player::kQuiet);  // all muted
+        for (auto& t : p.tracks()) t.muted = false;
+        printf("together: %.1f dB\n", p.level(-1, mid));
         CHECK(p.error().empty());
         if (!p.error().empty()) puts(p.error().c_str());
     } catch (const std::exception& e) {
