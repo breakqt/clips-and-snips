@@ -1,5 +1,14 @@
 #include "converter.h"
 #include <algorithm>
+#include "psPointer.h"
+#include "psTonemap.h"
+#include "vsFull.h"
+
+// Laid out like Params in shaders.hlsl.
+struct Params {
+    POINT a{}, b{};
+    float scale = 1, peak = 1, unused[2]{};
+};
 
 Converter::Converter(ID3D11Device* dev, int outW, int outH, int fps)
     : outW_(outW), outH_(outH), fps_(fps) {
@@ -13,6 +22,8 @@ void Converter::rebuild(UINT w, UINT h) {
     outViews_.clear();
     inView_ = nullptr;
     input_ = nullptr;
+    target_ = nullptr;
+    drawn_ = {};
     proc_ = nullptr;
     enum_ = nullptr;
 
@@ -24,6 +35,7 @@ void Converter::rebuild(UINT w, UINT h) {
     td.SampleDesc.Count = 1;
     td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
     check(dev_->CreateTexture2D(&td, nullptr, input_.put()), "Create input texture");
+    check(dev_->CreateRenderTargetView(input_.get(), nullptr, target_.put()), "CreateRenderTargetView");
 
     D3D11_VIDEO_PROCESSOR_CONTENT_DESC cd{};
     cd.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
@@ -68,17 +80,112 @@ void Converter::rebuild(UINT w, UINT h) {
     inH_ = h;
 }
 
-void Converter::setInput(const SourceFrame& f) {
+void Converter::makeShaders() {
+    if (vs_) return;
+    check(dev_->CreatePixelShader(g_psTonemap, sizeof g_psTonemap, nullptr, toneMapPs_.put()), "CreatePixelShader");
+    check(dev_->CreatePixelShader(g_psPointer, sizeof g_psPointer, nullptr, pointerPs_.put()), "CreatePixelShader");
+    const D3D11_BUFFER_DESC bd{sizeof(Params), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+    check(dev_->CreateBuffer(&bd, nullptr, params_.put()), "CreateBuffer");
+    check(dev_->CreateVertexShader(g_vsFull, sizeof g_vsFull, nullptr, vs_.put()), "CreateVertexShader");
+}
+
+void Converter::draw(ID3D11PixelShader* ps, const RECT& where, const void* params, ID3D11ShaderResourceView* const* views, UINT count) {
+    ctx_->UpdateSubresource(params_.get(), 0, nullptr, params, 0, 0);
+    const D3D11_VIEWPORT vp{float(where.left), float(where.top), float(where.right - where.left), float(where.bottom - where.top), 0, 1};
+    ID3D11RenderTargetView* rt = target_.get();
+    ID3D11Buffer* cb = params_.get();
+    ctx_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx_->RSSetViewports(1, &vp);
+    ctx_->VSSetShader(vs_.get(), nullptr, 0);
+    ctx_->PSSetShader(ps, nullptr, 0);
+    ctx_->PSSetConstantBuffers(0, 1, &cb);
+    ctx_->PSSetShaderResources(0, count, views);
+    ctx_->OMSetRenderTargets(1, &rt, nullptr);
+    ctx_->Draw(3, 0);
+    ctx_->ClearState();  // the captured texture must not stay in use
+}
+
+void Converter::toneMap(const SourceFrame& f, POINT from) {
+    makeShaders();
+    com_ptr<ID3D11ShaderResourceView> view;
+    check(dev_->CreateShaderResourceView(f.tex, nullptr, view.put()), "HDR picture view");
+    Params p;
+    p.a = from;
+    p.scale = 80 / f.white;  // 1.0 is 80 nits in Windows' linear format
+    p.peak = f.peak / f.white;
+    ID3D11ShaderResourceView* const v = view.get();
+    draw(toneMapPs_.get(), {0, 0, LONG(inW_), LONG(inH_)}, &p, &v, 1);
+}
+
+void Converter::erasePointer() {
+    if (IsRectEmpty(&drawn_)) return;
+    const D3D11_BOX box{0, 0, 0, UINT(drawn_.right - drawn_.left), UINT(drawn_.bottom - drawn_.top), 1};
+    ctx_->CopySubresourceRegion(input_.get(), 0, UINT(drawn_.left), UINT(drawn_.top), 0, under_.get(), 0, &box);
+    drawn_ = {};
+}
+
+void Converter::drawPointer(const Pointer& p) {
+    const PointerShape& s = p.shape;
+    if (!p.visible || s.color.empty()) return;
+    const RECT all{0, 0, LONG(inW_), LONG(inH_)}, want{p.at.x, p.at.y, p.at.x + s.width, p.at.y + s.height};
+    RECT r;
+    if (!IntersectRect(&r, &all, &want)) return;
+    makeShaders();
+    if (!under_ || pointerVersion_ != p.version) {
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = UINT(s.width);
+        td.Height = UINT(s.height);
+        td.MipLevels = td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        const auto make = [&](const uint32_t* pixels, com_ptr<ID3D11Texture2D>& tex, com_ptr<ID3D11ShaderResourceView>& view) {
+            tex = nullptr;
+            view = nullptr;
+            const D3D11_SUBRESOURCE_DATA init{pixels, td.Width * 4, 0};
+            check(dev_->CreateTexture2D(&td, pixels ? &init : nullptr, tex.put()), "Create pointer texture");
+            check(dev_->CreateShaderResourceView(tex.get(), nullptr, view.put()), "Pointer view");
+        };
+        com_ptr<ID3D11Texture2D> color, flip;
+        make(s.color.data(), color, color_);
+        make(s.flip.data(), flip, flip_);
+        make(nullptr, under_, underView_);
+        pointerVersion_ = p.version;
+    }
+    const D3D11_BOX box{UINT(r.left), UINT(r.top), 0, UINT(r.right), UINT(r.bottom), 1};
+    ctx_->CopySubresourceRegion(under_.get(), 0, 0, 0, 0, input_.get(), 0, &box);
+    Params c;
+    c.a = p.at;
+    c.b = {r.left, r.top};
+    ID3D11ShaderResourceView* const views[] = {color_.get(), flip_.get(), underView_.get()};
+    draw(pointerPs_.get(), r, &c, views, 3);
+    drawn_ = r;
+}
+
+bool Converter::setInput(const SourceFrame& f) {
+    if (!f.tex) {
+        if (!input_) return false;
+        erasePointer();
+        if (f.pointer) drawPointer(*f.pointer);
+        return true;
+    }
     D3D11_TEXTURE2D_DESC td;
     f.tex->GetDesc(&td);
     const LONG l = std::clamp<LONG>(f.rect.left, 0, LONG(td.Width));
     const LONG t = std::clamp<LONG>(f.rect.top, 0, LONG(td.Height));
     const LONG r = std::clamp<LONG>(f.rect.right, l, LONG(td.Width));
     const LONG b = std::clamp<LONG>(f.rect.bottom, t, LONG(td.Height));
-    if (r - l < 2 || b - t < 2) return;
+    if (r - l < 2 || b - t < 2) return input_ != nullptr;
     if (UINT(r - l) != inW_ || UINT(b - t) != inH_) rebuild(UINT(r - l), UINT(b - t));
-    D3D11_BOX box{UINT(l), UINT(t), 0, UINT(r), UINT(b), 1};
-    ctx_->CopySubresourceRegion(input_.get(), 0, 0, 0, 0, f.tex, 0, &box);
+    if (td.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+        toneMap(f, {l, t});
+    } else {
+        D3D11_BOX box{UINT(l), UINT(t), 0, UINT(r), UINT(b), 1};
+        ctx_->CopySubresourceRegion(input_.get(), 0, 0, 0, 0, f.tex, 0, &box);
+    }
+    drawn_ = {};
+    if (f.pointer) drawPointer(*f.pointer);
+    return true;
 }
 
 void Converter::convert(ID3D11Texture2D* nv12, UINT slice) {

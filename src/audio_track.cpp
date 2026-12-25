@@ -1,4 +1,5 @@
 #include "audio_track.h"
+#include "sleep_watch.h"
 #include <algorithm>
 #include <avrt.h>
 #include <cmath>
@@ -91,8 +92,13 @@ void AudioTrack::run() {
 
 void AudioTrack::loop() {
     seenChanges_ = devices_.changes() - 1;
+    SleepWatch clock;
     for (;;) {
         const double now = nowSec(), end = end_;
+        if (clock.slept(now, awakeSec())) {  // or it would now encode hours of silence
+            slept_ = true;
+            break;
+        }
         const unsigned changes = devices_.changes();
         // A change only matters here if it moves this track to another device;
         // openInput works that out. A failed open is retried on a timer.

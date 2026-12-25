@@ -33,6 +33,7 @@ public:
     std::string title() const { return src_.title(); }
     int64_t reached() const { return reached_; }  // encoded up to here, 48 kHz ticks
     int opens() const { return opens_; }
+    bool slept() const { return slept_; }  // the PC slept, and this track ended there
     std::string status() const;
 
 private:
@@ -69,5 +70,5 @@ private:
     std::atomic<int64_t> reached_{0};
     std::atomic<double> error_{0}, silence_{0};
     std::atomic<int> opens_{0};
-    std::atomic<bool> live_{false};
+    std::atomic<bool> live_{false}, slept_{false};
 };

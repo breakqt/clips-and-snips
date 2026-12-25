@@ -14,7 +14,15 @@ static DWORD pidOf(HWND h) {
 }
 
 CaptureSwitch::CaptureSwitch(ID3D11Device* dev, HWND hwnd, CaptureMode mode, Log log)
-    : wgc_(dev), dda_(dev), hwnd_(hwnd), pid_(pidOf(hwnd)), mode_(mode), log_(std::move(log)) {}
+    : wgc_(dev), dda_(dev), hwnd_(hwnd), pid_(pidOf(hwnd)), mode_(mode), log_(std::move(log)) {
+    com_ptr<ID3D11Device> d;
+    d.copy_from(dev);
+    com_ptr<IDXGIAdapter> a;
+    DXGI_ADAPTER_DESC desc;
+    check(d.as<IDXGIDevice>()->GetAdapter(a.put()), "GetAdapter");
+    check(a->GetDesc(&desc), "GetDesc");
+    gpu_ = desc.AdapterLuid;
+}
 
 void CaptureSwitch::setActive(const char* name) {
     if (active_ == name) return;
@@ -99,6 +107,23 @@ bool CaptureSwitch::followWindow(double now) {
     return false;
 }
 
+// HDR can be switched on or off at any time, and differs between monitors.
+void CaptureSwitch::updateColor(double now) {
+    const HMONITOR mon = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+    if (mon == colorMon_ && now < colorAt_) return;
+    colorMon_ = mon;
+    colorAt_ = now + 1;
+    const DisplayColor c = displays_.colorOf(mon);
+    if (c.hdr != color_.hdr) {
+        wgc_.stop();  // both start again in the other format
+        dda_.stop();
+        char buf[120];
+        snprintf(buf, sizeof buf, "HDR is on: converting to SDR (white %.0f nits, peak %.0f nits)", c.white, c.peak);
+        log_(c.hdr ? buf : "HDR is off");
+    }
+    color_ = c;
+}
+
 void CaptureSwitch::onDdaLoss(double now) {
     ++totalLosses_;
     losses_.push_back(now);
@@ -123,10 +148,17 @@ bool CaptureSwitch::tickDda(Converter& conv, double now) {
     if (dda_.running() && mon != ddaMon_) dda_.stop();
     if (!dda_.running()) {
         if (now < ddaRetryAt_) return false;
-        const HRESULT hr = dda_.start(mon);
+        const HRESULT hr = dda_.start(mon, color_.hdr);
         ddaMon_ = mon;
         if (hr == DXGI_ERROR_NOT_FOUND || hr == DXGI_ERROR_UNSUPPORTED) {
-            log_("DDA is not available on this monitor (rotated, or on another GPU); using WGC");
+            const auto owner = displays_.adapterFor(mon);
+            DXGI_ADAPTER_DESC1 d;
+            if (hr == DXGI_ERROR_NOT_FOUND && owner && SUCCEEDED(owner->GetDesc1(&d)) &&
+                (d.AdapterLuid.LowPart != gpu_.LowPart || d.AdapterLuid.HighPart != gpu_.HighPart)) {
+                otherGpu_ = true;
+                return false;
+            }
+            log_(std::string("DDA is not available here, using WGC: ") + dda_.whyNot());
             ddaBannedUntil_ = now + kBan;
             return false;
         }
@@ -148,15 +180,16 @@ bool CaptureSwitch::tickDda(Converter& conv, double now) {
     }
     // Checked again after the grab, so a picture of the desktop is never used.
     if (!screenIsOnlyGame()) return false;
-    conv.setInput(f);
-    return true;
+    f.white = color_.white;
+    f.peak = color_.peak;
+    return conv.setInput(f);
 }
 
 bool CaptureSwitch::tickWgc(Converter& conv, double now) {
     dda_.stop();
     if (!wgc_.running()) {
         if (now < wgcRetryAt_) return false;
-        if (!wgc_.start(hwnd_)) {
+        if (!wgc_.start(hwnd_, color_.hdr)) {
             wgcRetryAt_ = now + 0.5;
             return false;
         }
@@ -173,13 +206,15 @@ bool CaptureSwitch::tickWgc(Converter& conv, double now) {
     case Poll::Fresh:
         break;
     }
-    conv.setInput(f);
-    return true;
+    f.white = color_.white;
+    f.peak = color_.peak;
+    return conv.setInput(f);
 }
 
 bool CaptureSwitch::tick(Converter& conv) {
     const double now = nowSec();
     if (!followWindow(now)) return false;
+    updateColor(now);
     if (mode_ == CaptureMode::Wgc) return tickWgc(conv, now);
 
     const bool steady = gate_.update(screenIsOnlyGame(), now);

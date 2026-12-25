@@ -34,8 +34,12 @@ inline double nowSec() {
 
 enum class Poll { Fresh, None, Lost };
 
+struct Pointer;
+
 // The texture stays valid until the next poll() or stop() on its source.
 struct SourceFrame {
-    ID3D11Texture2D* tex = nullptr;
+    ID3D11Texture2D* tex = nullptr;  // null = only the pointer changed
     RECT rect{};
+    const Pointer* pointer = nullptr;  // null = already in the picture
+    float white = 80, peak = 1000;     // nits, for HDR pictures
 };

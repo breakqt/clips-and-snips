@@ -2,6 +2,7 @@
 #include "capture_dda.h"
 #include "capture_wgc.h"
 #include "converter.h"
+#include "displays.h"
 #include "fullscreen_gate.h"
 #include <deque>
 #include <functional>
@@ -18,6 +19,7 @@ public:
     // Feeds the newest picture into conv. False means "repeat the last one".
     bool tick(Converter& conv);
     bool ended() const { return ended_; }
+    bool otherGpu() const { return otherGpu_; }  // the game moved to a monitor only another GPU can duplicate
     bool minimized() const { return IsIconic(hwnd_) != FALSE; }
     int switches() const { return switches_; }
     int ddaLosses() const { return totalLosses_; }
@@ -25,6 +27,7 @@ public:
 private:
     bool screenIsOnlyGame();
     bool followWindow(double now);
+    void updateColor(double now);
     bool tickDda(Converter& conv, double now);
     bool tickWgc(Converter& conv, double now);
     void onDdaLoss(double now);
@@ -36,12 +39,15 @@ private:
     DWORD pid_ = 0;
     CaptureMode mode_;
     Log log_;
-    HMONITOR ddaMon_ = nullptr;
+    Displays displays_;
+    LUID gpu_{};
+    DisplayColor color_;
+    HMONITOR ddaMon_ = nullptr, colorMon_ = nullptr;
     std::deque<double> losses_;
     std::string active_, blocker_, loggedBlocker_;
     FullscreenGate gate_;
     double goneSince_ = 0, nextFind_ = 0;
-    double ddaRetryAt_ = 0, ddaBannedUntil_ = 0, wgcRetryAt_ = 0, blockedSince_ = 0;
+    double ddaRetryAt_ = 0, ddaBannedUntil_ = 0, wgcRetryAt_ = 0, blockedSince_ = 0, colorAt_ = 0;
     int switches_ = 0, totalLosses_ = 0;
-    bool ended_ = false;
+    bool ended_ = false, otherGpu_ = false;
 };

@@ -24,5 +24,10 @@ struct SessionHooks {
     std::function<void()> ready;                   // buffering has begun
 };
 
+enum class SessionEnd {
+    Done,         // stopped, the window closed, or the time was up
+    Interrupted,  // sleep, a GPU reset or another GPU's monitor: start a new session
+};
+
 // Captures one window until it closes or `stop` is set. Throws if it can't.
-void runSession(const SessionOptions& opt, const SessionHooks& hooks, const std::atomic<bool>& stop);
+SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, const std::atomic<bool>& stop);

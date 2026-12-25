@@ -21,8 +21,9 @@ WgcCapture::WgcCapture(ID3D11Device* dev) {
     rtDev_ = insp.as<wgd::Direct3D11::IDirect3DDevice>();
 }
 
-bool WgcCapture::start(HWND hwnd) {
+bool WgcCapture::start(HWND hwnd, bool hdr) {
     stop();
+    format_ = hdr ? wgd::DirectXPixelFormat::R16G16B16A16Float : wgd::DirectXPixelFormat::B8G8R8A8UIntNormalized;
     try {
         auto interop = winrt::get_activation_factory<wgc::GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
         check(interop->CreateForWindow(hwnd, winrt::guid_of<wgc::GraphicsCaptureItem>(), winrt::put_abi(item_)),
@@ -31,7 +32,7 @@ bool WgcCapture::start(HWND hwnd) {
         size_.Width = std::max(size_.Width, 1);
         size_.Height = std::max(size_.Height, 1);
         pool_ = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(
-            rtDev_, wgd::DirectXPixelFormat::B8G8R8A8UIntNormalized, kBuffers, size_);
+            rtDev_, format_, kBuffers, size_);
         session_ = pool_.CreateCaptureSession(item_);
 
         const auto cls = winrt::name_of<wgc::GraphicsCaptureSession>();
@@ -102,7 +103,7 @@ Poll WgcCapture::poll(SourceFrame& out) {
             size_ = {std::max(content.Width, 1), std::max(content.Height, 1)};
             held_.Close();
             held_ = nullptr;
-            pool_.Recreate(rtDev_, wgd::DirectXPixelFormat::B8G8R8A8UIntNormalized, kBuffers, size_);
+            pool_.Recreate(rtDev_, format_, kBuffers, size_);
             return Poll::None;
         }
         auto access = held_.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();

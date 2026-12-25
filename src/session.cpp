@@ -2,6 +2,7 @@
 #include "audio_track.h"
 #include "clip_saver.h"
 #include "muxer.h"
+#include "sleep_watch.h"
 #include "text.h"
 #include "window_info.h"
 #include <algorithm>
@@ -11,19 +12,7 @@
 
 // The GPU driving the game's monitor: the only one that can duplicate it.
 static com_ptr<ID3D11Device> deviceFor(HMONITOR mon, const Encoder::Log& log) {
-    com_ptr<IDXGIFactory1> factory;
-    check(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())), "CreateDXGIFactory1");
-    com_ptr<IDXGIAdapter1> adapter, chosen;
-    for (UINT i = 0; !chosen && factory->EnumAdapters1(i, adapter.put()) == S_OK; ++i, adapter = nullptr) {
-        com_ptr<IDXGIOutput> o;
-        for (UINT j = 0; adapter->EnumOutputs(j, o.put()) == S_OK; ++j, o = nullptr) {
-            DXGI_OUTPUT_DESC d;
-            if (SUCCEEDED(o->GetDesc(&d)) && d.Monitor == mon) {
-                chosen = adapter;
-                break;
-            }
-        }
-    }
+    const com_ptr<IDXGIAdapter1> chosen = Displays().adapterFor(mon);
     com_ptr<ID3D11Device> dev;
     check(D3D11CreateDevice(chosen.get(), chosen ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr,
                             D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0,
@@ -48,7 +37,7 @@ static void logBuffer(const RingBuffer& ring, int fps, const Encoder::Log& log) 
     log(buf);
 }
 
-void runSession(const SessionOptions& opt, const SessionHooks& hooks, const std::atomic<bool>& stop) {
+SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, const std::atomic<bool>& stop) {
     const auto& log = hooks.log;
     const HWND hwnd = opt.hwnd;
     const int keep = opt.keep, seconds = opt.seconds;
@@ -109,7 +98,7 @@ void runSession(const SessionOptions& opt, const SessionHooks& hooks, const std:
         if (nowSec() - waitFrom > 30) throw std::runtime_error("no picture after 30 s");
         Sleep(5);
     }
-    if (stop) return;
+    if (stop) return SessionEnd::Done;
 
     std::optional<Muxer> mux;
     if (!replay) {
@@ -172,9 +161,34 @@ void runSession(const SessionOptions& opt, const SessionHooks& hooks, const std:
     int64_t tick = 0, missed = 0, freshCount = 1;
     double lastFresh = t0, longestStill = 0, work = 0, worst = 0;
     bool fresh = true;
+    SessionEnd how = SessionEnd::Done;
+    const auto interrupted = [&](const char* why) {
+        log(why);
+        how = SessionEnd::Interrupted;
+    };
+    SleepWatch clock;
     while (!stop && !cap.ended() && (seconds == 0 || tick < int64_t(seconds) * cfg.fps)) {
         const double begin = nowSec();
-        if (tick > 0) fresh = cap.tick(conv);
+        // Hours of nothing in the buffer would end up in the next clip.
+        if (clock.slept(begin, awakeSec()) || std::any_of(tracks.begin(), tracks.end(), [](auto& t) { return t->slept(); })) {
+            interrupted("the PC was asleep");
+            break;
+        }
+        try {
+            if (tick > 0) fresh = cap.tick(conv);
+            if (cap.otherGpu()) {
+                interrupted("the game moved to a monitor on another GPU");
+                break;
+            }
+            // Asked every time: x264 would go on encoding the last picture forever.
+            check(dev->GetDeviceRemovedReason(), "GPU");
+            enc->encode(conv, fresh, tick, sink);
+        } catch (const std::exception& e) {
+            Sleep(200);  // the encoder can fail a moment before Windows says why
+            if (SUCCEEDED(dev->GetDeviceRemovedReason())) throw;
+            interrupted((std::string("the GPU was reset or removed: ") + e.what()).c_str());
+            break;
+        }
         if (fresh) {
             ++freshCount;
             lastFresh = begin;
@@ -182,7 +196,6 @@ void runSession(const SessionOptions& opt, const SessionHooks& hooks, const std:
             lastFresh = begin;  // holding the last picture is intended here
         }
         longestStill = std::max(longestStill, begin - lastFresh);
-        enc->encode(conv, fresh, tick, sink);
         if (replay) {
             pollSave(tick);
             serveSave(false);
@@ -215,7 +228,11 @@ void runSession(const SessionOptions& opt, const SessionHooks& hooks, const std:
         }
     }
     const double length = nowSec() - t0;
-    enc->flush(sink);
+    try {
+        enc->flush(sink);
+    } catch (const std::exception&) {
+        if (how == SessionEnd::Done) throw;  // a lost GPU can't give back its last frames
+    }
     for (auto& t : tracks) t->stop(double(tick) / cfg.fps);
     for (auto& t : tracks) log(t->status());
     if (mux) {
@@ -241,4 +258,5 @@ void runSession(const SessionOptions& opt, const SessionHooks& hooks, const std:
              (long long)missed, (long long)(freshCount - 1), pct, longestStill, cap.switches(), cap.ddaLosses(),
              1000 * work / double(std::max<int64_t>(frames, 1)), 1000 * worst);
     log(sum);
+    return how;
 }

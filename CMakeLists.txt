@@ -18,7 +18,25 @@ if(NOT EXISTS "${IMGUI_DIR}/imgui.h")
     "git clone --depth 1 --branch v1.93.1 https://github.com/ocornut/imgui.git third_party/imgui")
 endif()
 
+# Shaders are compiled here, so the recorder needs no compiler at run time.
+set(PF86 "ProgramFiles(x86)")
+find_program(FXC fxc REQUIRED HINTS
+  "$ENV{${PF86}}/Windows Kits/10/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64"
+  "$ENV{${PF86}}/Windows Kits/10/bin/${CMAKE_SYSTEM_VERSION}/x64")
+set(SHADER_DIR "${CMAKE_BINARY_DIR}/shaders")
+file(MAKE_DIRECTORY "${SHADER_DIR}")
+foreach(entry vsFull psTonemap psPointer)
+  string(SUBSTRING ${entry} 0 2 stage)
+  add_custom_command(OUTPUT "${SHADER_DIR}/${entry}.h"
+    COMMAND "${FXC}" /nologo /WX /O3 /T ${stage}_5_0 /E ${entry} /Fh "${SHADER_DIR}/${entry}.h" "${CMAKE_SOURCE_DIR}/src/shaders.hlsl"
+    DEPENDS src/shaders.hlsl VERBATIM)
+  list(APPEND SHADER_HEADERS "${SHADER_DIR}/${entry}.h")
+endforeach()
+
 add_library(core STATIC
+  ${SHADER_HEADERS}
+  src/displays.cpp
+  src/pointer.cpp
   src/session.cpp
   src/window_info.cpp
   src/config.cpp
@@ -44,6 +62,7 @@ add_library(core STATIC
 target_compile_definitions(core PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
 target_compile_options(core PUBLIC $<$<COMPILE_LANGUAGE:CXX>:/W4 /utf-8 /permissive- /EHsc>)
 target_include_directories(core SYSTEM PUBLIC "${FFMPEG_DIR}/include")
+target_include_directories(core PRIVATE "${SHADER_DIR}")
 target_link_directories(core PUBLIC "${FFMPEG_DIR}/lib")
 target_link_libraries(core PUBLIC avcodec avformat avutil swresample swscale d3d11 dxgi dwmapi windowsapp shell32 ole32
   user32 advapi32 version mmdevapi avrt)
@@ -71,6 +90,17 @@ file(GLOB FFMPEG_DLLS
   "${FFMPEG_DIR}/bin/swscale-*.dll")
 add_custom_command(TARGET clipper POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${FFMPEG_DLLS} $<TARGET_FILE_DIR:clipper>)
+
+# cmake --build build --config Release --target portable
+set(PORTABLE_DIR "${CMAKE_BINARY_DIR}/portable")
+add_custom_target(portable
+  COMMAND ${CMAKE_COMMAND} -E rm -rf "${PORTABLE_DIR}"
+  COMMAND ${CMAKE_COMMAND} -E make_directory "${PORTABLE_DIR}/Clipper/licenses"
+  COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:clipper> ${FFMPEG_DLLS} "${PORTABLE_DIR}/Clipper"
+  COMMAND ${CMAKE_COMMAND} -E copy "${FFMPEG_DIR}/LICENSE" "${PORTABLE_DIR}/Clipper/licenses/FFmpeg.txt"
+  COMMAND ${CMAKE_COMMAND} -E copy "${IMGUI_DIR}/LICENSE.txt" "${PORTABLE_DIR}/Clipper/licenses/Dear ImGui.txt"
+  COMMAND ${CMAKE_COMMAND} -E chdir "${PORTABLE_DIR}" ${CMAKE_COMMAND} -E tar cf Clipper-portable.zip --format=zip Clipper
+  DEPENDS clipper VERBATIM)
 
 add_executable(fullscreen_window EXCLUDE_FROM_ALL tests/fullscreen_window.cpp)
 target_compile_definitions(fullscreen_window PRIVATE UNICODE _UNICODE NOMINMAX)
@@ -109,6 +139,9 @@ add_test(NAME library COMMAND library_test)
 add_executable(mix_test tests/mix_test.cpp)
 target_link_libraries(mix_test PRIVATE core)
 add_test(NAME mix COMMAND mix_test)
+add_executable(picture_test tests/picture_test.cpp)
+target_link_libraries(picture_test PRIVATE core)
+add_test(NAME picture COMMAND picture_test)
 add_executable(export_test tests/export_test.cpp)
 target_link_libraries(export_test PRIVATE core)
 add_test(NAME export COMMAND export_test)

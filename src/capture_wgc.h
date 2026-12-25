@@ -9,7 +9,7 @@ class WgcCapture {
 public:
     explicit WgcCapture(ID3D11Device* dev);
     ~WgcCapture() { stop(); }
-    bool start(HWND hwnd);
+    bool start(HWND hwnd, bool hdr);
     void stop();
     bool running() const { return session_ != nullptr; }
     Poll poll(SourceFrame& out);
@@ -21,6 +21,7 @@ private:
     winrt::Windows::Graphics::Capture::GraphicsCaptureSession session_{nullptr};
     winrt::Windows::Graphics::Capture::Direct3D11CaptureFrame held_{nullptr};
     winrt::Windows::Graphics::SizeInt32 size_{};
+    winrt::Windows::Graphics::DirectX::DirectXPixelFormat format_{};
     com_ptr<ID3D11Texture2D> tex_;
     HWND hwnd_ = nullptr;
 };

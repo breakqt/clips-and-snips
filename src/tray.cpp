@@ -8,9 +8,11 @@
 #include "hotkey.h"
 #include "resource.h"
 #include "session.h"
+#include "sleep_watch.h"
 #include "text.h"
 #include "window_info.h"
 #include <algorithm>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -25,7 +27,7 @@ namespace fs = std::filesystem;
 
 static constexpr UINT WM_TRAY = WM_APP + 1;
 static constexpr UINT WM_SAVED = WM_APP + 2;    // lParam: SavedClip*
-static constexpr UINT WM_ENDED = WM_APP + 3;    // lParam: std::string*, empty = normal end
+static constexpr UINT WM_ENDED = WM_APP + 3;    // wParam: SessionEnd, lParam: std::string*, empty = no error
 static constexpr UINT WM_READY = WM_APP + 4;
 static constexpr UINT WM_FALLBACK = WM_APP + 5; // clips go to the Videos folder instead
 static constexpr int kHotkeyId = 1;
@@ -155,10 +157,13 @@ public:
         scanned_ = nowSec();
         loadConfig(true);
         SetTimer(wnd_, 1, 1000, nullptr);
+        // Laptops with modern standby only tell programs that ask.
+        power_ = RegisterSuspendResumeNotification(wnd_, DEVICE_NOTIFY_WINDOW_HANDLE);
     }
 
     ~App() {
         shutdown();
+        if (power_) UnregisterSuspendResumeNotification(power_);
         SetWindowLongPtrW(wnd_, GWLP_USERDATA, 0);
         DestroyWindow(wnd_);
         DestroyIcon(idle_);
@@ -369,6 +374,7 @@ private:
     void startRecording(const Target& t) {
         if (worker_.joinable()) worker_.join();
         active_ = t;
+        resume_.reset();
         setGame(t.game);
         stop_ = ready_ = saveWanted_ = false;
         log("recording " + utf8(t.game) + " (" + utf8(t.path) + "), " + std::to_string(t.size.cx) + "x" +
@@ -411,9 +417,10 @@ private:
         };
         worker_ = std::thread([this, opt, hooks] {
             std::string error;
+            SessionEnd how = SessionEnd::Done;
             try {
                 winrt::init_apartment();
-                runSession(opt, hooks, stop_);
+                how = runSession(opt, hooks, stop_);
             } catch (const winrt::hresult_error& e) {
                 error = winrt::to_string(e.message());
             } catch (const std::exception& e) {
@@ -421,13 +428,14 @@ private:
             }
             ready_ = false;
             auto* text = new std::string(error);
-            if (!PostMessageW(wnd_, WM_ENDED, 0, LPARAM(text))) delete text;
+            if (!PostMessageW(wnd_, WM_ENDED, WPARAM(how), LPARAM(text))) delete text;
         });
         updateIcon();
     }
 
     void stopRecording() {
         next_.reset();
+        resume_.reset();
         stop_ = true;
     }
 
@@ -438,7 +446,7 @@ private:
         stop_ = true;
     }
 
-    void onEnded(const std::string& error) {
+    void onEnded(const std::string& error, SessionEnd how) {
         if (worker_.joinable()) worker_.join();
         const Target was = *active_;
         active_.reset();
@@ -447,9 +455,55 @@ private:
             retryAt_ = nowSec() + kRetryAfter;
             notify(L"Can't record " + was.game + L": " + wide(error));
         }
+        if (how == SessionEnd::Interrupted && !stop_) {
+            const double now = nowSec();
+            while (!interruptions_.empty() && now - interruptions_.front() > 120) interruptions_.pop_front();
+            interruptions_.push_back(now);
+            resume_ = was;
+            const bool often = interruptions_.size() > 3;
+            resumeAt_ = now + (often ? kRetryAfter : 2);
+            if (often) notify(was.game + L" keeps being interrupted. Trying again in 30 s; details are in clipper.log.");
+        }
         log("stopped recording " + utf8(was.game));
         if (const auto next = std::exchange(next_, std::nullopt); next && IsWindow(next->hwnd)) startRecording(*next);
         updateIcon();
+    }
+
+    // ---- sleep
+
+    void onSuspend() {
+        if (suspended_) return;
+        log("the PC is going to sleep");
+        suspended_ = true;
+        suspendedAt_ = awakeSec();
+        if (!active_) return;
+        if (next_) resume_ = std::exchange(next_, std::nullopt);
+        else if (!stop_) resume_ = active_;
+        stop_ = true;  // a clip being saved is still finished, now or after waking
+    }
+
+    void onResume() {
+        if (!suspended_) return;
+        log("the PC is awake");
+        suspended_ = false;
+        steady_ = 0;
+        resumeAt_ = nowSec() + 3;  // the GPU and monitors need a moment
+    }
+
+    // Goes on with what sleep or a GPU reset interrupted. False = nothing else may start yet.
+    bool resumeRecording() {
+        if (suspended_ && awakeSec() - suspendedAt_ > 60) onResume();  // it never slept after all
+        if (suspended_) return false;
+        if (!resume_) return true;
+        if (active_ || nowSec() < resumeAt_) return false;
+        Target t = *std::exchange(resume_, std::nullopt);
+        DWORD pid = 0;
+        GetWindowThreadProcessId(t.hwnd, &pid);
+        const auto game = t.manual ? manualName(t.path) : gameFor(t.path);
+        if (pid != t.pid || !game) return true;
+        t.game = *game;
+        startRecording(refreshed(t));
+        return false;
     }
 
     std::optional<std::wstring> gameFor(const std::wstring& path) {
@@ -717,8 +771,12 @@ private:
         switch (m) {
         case WM_TIMER:
             if (configTime() != configTime_) loadConfig(false);
-            lookForGame();
+            if (resumeRecording()) lookForGame();
             return 0;
+        case WM_POWERBROADCAST:
+            if (w == PBT_APMSUSPEND) onSuspend();
+            if (w == PBT_APMRESUMEAUTOMATIC || w == PBT_APMRESUMESUSPEND) onResume();
+            return TRUE;
         case WM_HOTKEY:
             requestSave();
             return 0;
@@ -733,7 +791,7 @@ private:
             onSaved(*std::unique_ptr<SavedClip>(reinterpret_cast<SavedClip*>(l)));
             return 0;
         case WM_ENDED:
-            onEnded(*std::unique_ptr<std::string>(reinterpret_cast<std::string*>(l)));
+            onEnded(*std::unique_ptr<std::string>(reinterpret_cast<std::string*>(l)), SessionEnd(w));
             return 0;
         case WM_READY:
             updateIcon();
@@ -797,6 +855,11 @@ private:
     bool toldOver_ = false;
 
     std::optional<Target> active_, next_;
+    std::optional<Target> resume_;  // interrupted, goes on at resumeAt_
+    double resumeAt_ = 0, suspendedAt_ = 0;
+    bool suspended_ = false;
+    std::deque<double> interruptions_;
+    HPOWERNOTIFY power_ = nullptr;
     std::thread worker_;
     std::atomic<bool> stop_{false}, ready_{false}, saveWanted_{false};
 
@@ -818,7 +881,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     // Windows 11 slows down programs without a visible window. The recorder can't have that.
     PROCESS_POWER_THROTTLING_STATE power{PROCESS_POWER_THROTTLING_CURRENT_VERSION,
         PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, 0};
-    SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &power, sizeof power);
+    if (!SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &power, sizeof power)) {
+        power.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;  // all Windows 10 knows
+        SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &power, sizeof power);
+    }
     av_log_set_level(AV_LOG_ERROR);
     std::wstring error;
     try {
