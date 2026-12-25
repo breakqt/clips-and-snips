@@ -1,0 +1,71 @@
+#pragma once
+#include "audio_wasapi.h"
+#include "ff.h"
+#include "ring_buffer.h"
+#include <optional>
+#include <thread>
+
+struct AudioSource {
+    enum Kind { System, Game, DefaultMic, NamedMic } kind = System;
+    DWORD pid = 0;         // Game
+    std::wstring mic;      // NamedMic: part of its name
+    std::string title() const { return kind == System ? "System audio" : kind == Game ? "Game" : "Microphone"; }
+};
+
+// One audio track: a device, its place on the video's clock, an AAC encoder,
+// and a thread. Losing the device affects nothing outside this object; the
+// track carries on with silence until the right device is back.
+class AudioTrack {
+public:
+    using Log = std::function<void(const std::string&)>;
+    using Sink = std::function<void(AVPacket*)>;  // called on the track's thread
+
+    AudioTrack(AudioSource src, const AudioDevices& devices, int64_t bitrate, Log log);
+    ~AudioTrack() { stop(0); }
+
+    void keep(int seconds);           // buffer this much instead of using a sink
+    RingBuffer& ring() { return *ring_; }
+    void start(double t0, Sink sink = {});  // t0 = time of video frame 0, nowSec() clock
+    void stop(double length);         // finishes the track at this many seconds
+
+    const AVCodecContext* codec() const { return enc_.get(); }
+    std::string title() const { return src_.title(); }
+    int64_t reached() const { return reached_; }  // encoded up to here, 48 kHz ticks
+    int opens() const { return opens_; }
+    std::string status() const;
+
+private:
+    void run();
+    void loop();
+    void openInput(double now);
+    void closeInput(const std::string& why);
+    AudioDevice wanted();
+    void addSamples(const float* stereo, int frames);
+    void encode(AVFrame* f);
+
+    AudioSource src_;
+    const AudioDevices& devices_;
+    Log log_;
+    Sink sink_;
+    std::optional<RingBuffer> ring_;
+    AudioTimeline timeline_;
+
+    FfPtr<AVCodecContext> enc_;
+    FfPtr<AVFrame> frame_;
+    FfPtr<AVPacket> pkt_;
+    int filled_ = 0;
+    int64_t framePts_ = 0;
+
+    std::unique_ptr<WasapiInput> in_;
+    std::wstring openId_, pinnedId_, pinnedName_;
+    std::string lastProblem_;
+    unsigned seenChanges_ = 0;
+    double nextOpen_ = 0, lastData_ = 0, t0_ = 0;
+
+    std::thread thread_;
+    std::atomic<double> end_{1e300};
+    std::atomic<int64_t> reached_{0};
+    std::atomic<double> error_{0}, silence_{0};
+    std::atomic<int> opens_{0};
+    std::atomic<bool> live_{false};
+};

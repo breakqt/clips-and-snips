@@ -2,6 +2,7 @@
 #include "capture_dda.h"
 #include "capture_wgc.h"
 #include "converter.h"
+#include "fullscreen_gate.h"
 #include <deque>
 #include <functional>
 
@@ -38,7 +39,8 @@ private:
     HMONITOR ddaMon_ = nullptr;
     std::deque<double> losses_;
     std::string active_, blocker_, loggedBlocker_;
-    double fillsSince_ = 0, goneSince_ = 0, nextFind_ = 0;
+    FullscreenGate gate_;
+    double goneSince_ = 0, nextFind_ = 0;
     double ddaRetryAt_ = 0, ddaBannedUntil_ = 0, wgcRetryAt_ = 0, blockedSince_ = 0;
     int switches_ = 0, totalLosses_ = 0;
     bool ended_ = false;

@@ -63,14 +63,25 @@ bool RingBuffer::push(const PacketView& p) {
 
 bool RingBuffer::beginRead() {
     std::lock_guard lock(m_);
-    if (reading_ || entries_.empty()) return false;
-    const int64_t start = entries_.back().pts + entries_.back().duration - window_;
+    if (entries_.empty()) return false;
+    return pin(entries_.back().pts + entries_.back().duration - window_, INT64_MAX, nullptr);
+}
+
+bool RingBuffer::beginRead(int64_t start, int64_t end, int64_t* first) {
+    std::lock_guard lock(m_);
+    return pin(start, end, first);
+}
+
+bool RingBuffer::pin(int64_t start, int64_t end, int64_t* first) {
+    if (reading_ || entries_.empty() || entries_.front().pts >= end) return false;
     readSeq_ = keys_.front().seq;
     for (const Key& k : keys_) {
-        if (k.pts > start) break;
+        if (k.pts > start || k.pts >= end) break;
         readSeq_ = k.seq;
     }
     readEnd_ = firstSeq_ + entries_.size();
+    while (entries_[size_t(readEnd_ - 1 - firstSeq_)].pts >= end) --readEnd_;
+    if (first) *first = entries_[size_t(readSeq_ - firstSeq_)].pts;
     reading_ = true;
     lent_ = false;
     return true;

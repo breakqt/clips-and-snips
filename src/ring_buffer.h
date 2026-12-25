@@ -34,6 +34,9 @@ public:
     // Pins the newest `window` ticks, from the keyframe at or before their
     // start. False if empty or already reading.
     bool beginRead();
+    // Pins from the keyframe at or before `start` up to, not including, `end`.
+    // `first` receives the pts it really starts at.
+    bool beginRead(int64_t start, int64_t end, int64_t* first = nullptr);
     // The data stays valid until the following next() or endRead().
     bool next(PacketView& out);
     void endRead();
@@ -53,6 +56,7 @@ private:
     };
     bool findSpace(size_t size, size_t& offset) const;
     bool evictGroup();
+    bool pin(int64_t start, int64_t end, int64_t* first);
 
     LockedMemory mem_;
     const int64_t window_;

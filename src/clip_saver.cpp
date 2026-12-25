@@ -3,55 +3,89 @@
 
 static std::string utf8(const std::filesystem::path& p) { return winrt::to_string(p.native()); }
 
-void ClipSaver::start(std::filesystem::path file) {
+void ClipSaver::release() {
+    ring_.endRead();
+    for (auto& a : audio_) a->ring().endRead();
+}
+
+void ClipSaver::start(std::filesystem::path file, int64_t end) {
     wait();
     // Pinned here, not on the new thread, so the clip ends at the hotkey.
-    if (!ring_.beginRead()) {
+    int64_t first = 0;
+    if (!ring_.beginRead(end - window_, end, &first)) {
         log_("nothing buffered yet, no clip saved");
         return;
     }
+    // The audio covers exactly what the video does, including its extra
+    // stretch back to a keyframe. A track with nothing there stays empty.
+    for (auto& a : audio_) {
+        const AVRational tb = a->codec()->time_base;
+        a->ring().beginRead(av_rescale_q(first, video_->time_base, tb), av_rescale_q(end, video_->time_base, tb));
+    }
     busy_ = true;
     try {
-        thread_ = std::thread([this, file = std::move(file)] {
+        thread_ = std::thread([this, first, file = std::move(file)] {
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
             try {
-                save(file);
+                save(file, first);
                 ++saved_;
             } catch (const std::exception& e) {
                 log_(std::string("SAVE FAILED: ") + e.what());
             }
-            ring_.endRead();
+            release();
             busy_ = false;
         });
     } catch (...) {
-        ring_.endRead();
+        release();
         busy_ = false;
         throw;
     }
 }
 
-void ClipSaver::save(const std::filesystem::path& file) {
+void ClipSaver::save(const std::filesystem::path& file, int64_t first) {
     const double began = nowSec();
     // Written under a temporary name, so a file called .mp4 is always complete.
     std::filesystem::path part = file;
     part += L".part";
-    int64_t first = 0, end = 0, bytes = 0;
+    int64_t end = first, bytes = 0;
     try {
-        Muxer mux(utf8(part), video_);
+        struct Input {
+            RingBuffer* ring;
+            AVRational tb;
+            int64_t offset;
+            PacketView v;
+            bool more;
+        };
+        std::vector<Input> in{{&ring_, video_->time_base, first, {}, false}};
+        std::vector<AudioStreamInfo> info;
+        for (auto& a : audio_) {
+            const AVRational tb = a->codec()->time_base;
+            in.push_back({&a->ring(), tb, av_rescale_q(first, video_->time_base, tb), {}, false});
+            info.push_back({a->codec(), a->title()});
+        }
+        Muxer mux(utf8(part), video_, info);
         FfPtr<AVPacket> pkt(av_packet_alloc());
         if (!pkt) throw std::bad_alloc();
-        PacketView v;
-        for (bool any = false; ring_.next(v); any = true) {
-            if (!any) first = v.dts;
-            pkt->data = const_cast<uint8_t*>(v.data);  // the muxer makes its own copy
-            pkt->size = int(v.size);
-            pkt->pts = v.pts - first;
-            pkt->dts = v.dts - first;
-            pkt->duration = v.duration;
-            pkt->flags = v.key ? AV_PKT_FLAG_KEY : 0;
-            mux.write(pkt.get());
-            end = v.pts + v.duration;
-            bytes += int64_t(v.size);
+        for (auto& i : in) i.more = i.ring->next(i.v);
+        for (;;) {
+            // Oldest packet first, whichever track it is on.
+            size_t s = in.size();
+            for (size_t i = 0; i < in.size(); ++i)
+                if (in[i].more && (s == in.size() || av_compare_ts(in[i].v.dts - in[i].offset, in[i].tb,
+                                                                   in[s].v.dts - in[s].offset, in[s].tb) < 0))
+                    s = i;
+            if (s == in.size()) break;
+            Input& i = in[s];
+            pkt->data = const_cast<uint8_t*>(i.v.data);  // the muxer makes its own copy
+            pkt->size = int(i.v.size);
+            pkt->pts = i.v.pts - i.offset;
+            pkt->dts = i.v.dts - i.offset;
+            pkt->duration = i.v.duration;
+            pkt->flags = i.v.key ? AV_PKT_FLAG_KEY : 0;
+            mux.write(pkt.get(), s);
+            if (s == 0) end = i.v.pts + i.v.duration;
+            bytes += int64_t(i.v.size);
+            i.more = i.ring->next(i.v);
         }
         mux.finish();
         std::filesystem::rename(part, file);

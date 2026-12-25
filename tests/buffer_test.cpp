@@ -108,6 +108,22 @@ static void slowReader() {
     CHECK(c.front().key && c.back().pts == 2399 && c.size() >= 300 && c.size() < 360);
 }
 
+// A clip can end before the newest packet, and starts on the keyframe before its start.
+static void rangeReads() {
+    RingBuffer r(16 * kMB, 720);
+    for (int64_t t = 0; t < 3000; ++t) CHECK(push(r, t, 1000));
+    int64_t first = 0;
+    CHECK(r.beginRead(2350, 2950, &first) && first == 2340);
+    PacketView p;
+    int64_t want = first;
+    while (r.next(p)) CHECK(p.pts == want++ && intact(p));
+    CHECK(want == 2950);
+    r.endRead();
+    CHECK(!r.beginRead(0, 100));  // long gone
+    CHECK(r.beginRead(0, 2950, &first) && first <= 2280);
+    r.endRead();
+}
+
 static void concurrentReads() {
     RingBuffer r(8 * kMB, 600);
     std::atomic<bool> stop{false};
@@ -167,6 +183,7 @@ int main() {
     fullEviction();
     keyframeRules();
     slowReader();
+    rangeReads();
     concurrentReads();
     hotkeys();
     lockLimit();

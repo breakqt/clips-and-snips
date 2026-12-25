@@ -1,16 +1,26 @@
 #pragma once
 #include "ff.h"
+#include <mutex>
+#include <vector>
 
+struct AudioStreamInfo {
+    const AVCodecContext* codec;
+    std::string title;
+};
+
+// Stream 0 is the video, 1 and up are the audio tracks. Any thread may write.
 class Muxer {
 public:
-    Muxer(const std::string& utf8Path, const AVCodecContext* video);
+    Muxer(const std::string& utf8Path, const AVCodecContext* video, const std::vector<AudioStreamInfo>& audio);
     ~Muxer();
-    void write(const AVPacket* pkt);
+    void write(const AVPacket* pkt, size_t stream);
     void finish();
 
 private:
+    AVStream* addStream(const AVCodecContext* c);
+
+    std::mutex m_;
     AVFormatContext* fmt_ = nullptr;
-    AVStream* stream_ = nullptr;
-    AVRational srcTb_;
+    std::vector<AVRational> srcTb_;
     bool open_ = false;
 };

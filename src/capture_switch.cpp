@@ -1,7 +1,6 @@
 #include "capture_switch.h"
 #include <dwmapi.h>
 
-static constexpr double kSettle = 0.25;      // window must fill the screen this long before DDA
 static constexpr double kLossWindow = 10.0;  // this many losses in this window = revocation loop
 static constexpr size_t kLossLimit = 15;
 static constexpr double kBan = 30.0;
@@ -88,7 +87,8 @@ bool CaptureSwitch::followWindow(double now) {
         }, reinterpret_cast<LPARAM>(&f));
         if (f.best) {
             hwnd_ = f.best;
-            goneSince_ = fillsSince_ = wgcRetryAt_ = 0;
+            goneSince_ = wgcRetryAt_ = 0;
+            gate_.reset();
             log_("following the new game window");
             return true;
         }
@@ -180,9 +180,7 @@ bool CaptureSwitch::tick(Converter& conv) {
     if (!followWindow(now)) return false;
     if (mode_ == CaptureMode::Wgc) return tickWgc(conv, now);
 
-    const bool fills = screenIsOnlyGame();
-    if (!fills) fillsSince_ = 0;
-    else if (fillsSince_ == 0) fillsSince_ = now;
+    const bool steady = gate_.update(screenIsOnlyGame(), now);
 
     // Name the window that keeps fullscreen capture off, or it looks like a freeze.
     if (blocker_.empty()) {
@@ -196,7 +194,7 @@ bool CaptureSwitch::tick(Converter& conv) {
         }
     }
 
-    if (fills && now - fillsSince_ >= kSettle && now >= ddaBannedUntil_) return tickDda(conv, now);
+    if (steady && now >= ddaBannedUntil_) return tickDda(conv, now);
     if (mode_ == CaptureMode::Dda) {
         dda_.stop();
         return false;

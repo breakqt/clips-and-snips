@@ -23,12 +23,15 @@ add_executable(clipper
   src/locked_memory.cpp
   src/ring_buffer.cpp
   src/clip_saver.cpp
-  src/hotkey.cpp)
+  src/hotkey.cpp
+  src/audio_timeline.cpp
+  src/audio_wasapi.cpp
+  src/audio_track.cpp)
 target_compile_definitions(clipper PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
 target_compile_options(clipper PRIVATE /W4 /utf-8 /permissive- /EHsc)
 target_include_directories(clipper SYSTEM PRIVATE "${FFMPEG_DIR}/include")
 target_link_directories(clipper PRIVATE "${FFMPEG_DIR}/lib")
-target_link_libraries(clipper PRIVATE avcodec avformat avutil d3d11 dxgi dwmapi windowsapp shell32 ole32)
+target_link_libraries(clipper PRIVATE avcodec avformat avutil swresample d3d11 dxgi dwmapi windowsapp shell32 ole32 mmdevapi avrt)
 
 file(GLOB FFMPEG_DLLS
   "${FFMPEG_DIR}/bin/avcodec-*.dll" "${FFMPEG_DIR}/bin/avformat-*.dll"
@@ -41,7 +44,27 @@ target_compile_definitions(fullscreen_window PRIVATE UNICODE _UNICODE NOMINMAX)
 target_compile_options(fullscreen_window PRIVATE /utf-8 /EHsc)
 target_link_libraries(fullscreen_window PRIVATE d3d11 dxgi opengl32 gdi32 user32 windowsapp)
 
+add_executable(flash_beep EXCLUDE_FROM_ALL tests/flash_beep.cpp)
+target_compile_definitions(flash_beep PRIVATE UNICODE _UNICODE NOMINMAX)
+target_compile_options(flash_beep PRIVATE /utf-8 /EHsc)
+target_link_libraries(flash_beep PRIVATE d3d11 dxgi user32 ole32 windowsapp)
+
+add_executable(swap_test EXCLUDE_FROM_ALL tests/swap_test.cpp src/audio_track.cpp src/audio_wasapi.cpp
+  src/audio_timeline.cpp src/ring_buffer.cpp src/locked_memory.cpp)
+target_compile_definitions(swap_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
+target_compile_options(swap_test PRIVATE /W4 /utf-8 /permissive- /EHsc)
+target_include_directories(swap_test SYSTEM PRIVATE "${FFMPEG_DIR}/include")
+target_link_directories(swap_test PRIVATE "${FFMPEG_DIR}/lib")
+target_link_libraries(swap_test PRIVATE avcodec avutil swresample user32 ole32 windowsapp mmdevapi avrt)
+
 enable_testing()
+add_executable(audio_test tests/audio_test.cpp src/audio_timeline.cpp)
+target_compile_definitions(audio_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_compile_options(audio_test PRIVATE /W4 /utf-8 /permissive- /EHsc)
+target_include_directories(audio_test SYSTEM PRIVATE "${FFMPEG_DIR}/include")
+target_link_directories(audio_test PRIVATE "${FFMPEG_DIR}/lib")
+target_link_libraries(audio_test PRIVATE avcodec avutil swresample windowsapp)
+add_test(NAME audio COMMAND audio_test)
 add_executable(buffer_test tests/buffer_test.cpp src/ring_buffer.cpp src/locked_memory.cpp src/hotkey.cpp)
 target_compile_definitions(buffer_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_options(buffer_test PRIVATE /W4 /utf-8 /permissive- /EHsc)

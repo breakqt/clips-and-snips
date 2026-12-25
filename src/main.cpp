@@ -1,3 +1,4 @@
+#include "audio_track.h"
 #include "capture_switch.h"
 #include "clip_saver.h"
 #include "encoder.h"
@@ -133,6 +134,11 @@ static void usage() {
          "  --encoder NAME   force one, e.g. h264_amf, h264_nvenc, h264_qsv, libx264\n"
          "  --capture MODE   auto, wgc or dda (default auto)\n"
          "  --out FILE       default clip.mp4 (not used with --replay)\n\n"
+         "Audio, each on its own track:\n"
+         "  --audio WHAT     system (default, includes voice chat), game (only the game) or none\n"
+         "  --mic NAME       default, none, or part of a name from --list-mics. A mic chosen by\n"
+         "                   name goes silent when unplugged; it never switches to another one\n"
+         "  --list-mics      show the connected microphones\n\n"
          "With --replay, nothing is written until the hotkey:\n"
          "  --hotkey KEYS    e.g. Alt+F10 (default), Ctrl+Shift+S, Pause\n"
          "  --buffer N       seconds to keep, 5-600 (default 60)\n"
@@ -140,9 +146,9 @@ static void usage() {
 }
 
 static int run(int argc, wchar_t** argv) {
-    std::wstring find, out = L"clip.mp4", keys = L"Alt+F10";
+    std::wstring find, out = L"clip.mp4", keys = L"Alt+F10", audio = L"system", mic = L"default";
     std::filesystem::path folder;
-    bool list = false, foreground = false, replay = false;
+    bool list = false, listMics = false, foreground = false, replay = false;
     int delay = 0, seconds = -1, keep = 60;
     EncoderConfig cfg;
     CaptureMode mode = CaptureMode::Auto;
@@ -154,6 +160,9 @@ static int run(int argc, wchar_t** argv) {
             return argv[i];
         };
         if (a == L"--list") list = true;
+        else if (a == L"--list-mics") listMics = true;
+        else if (a == L"--audio") audio = next();
+        else if (a == L"--mic") mic = next();
         else if (a == L"--foreground") foreground = true;
         else if (a == L"--replay") replay = true;
         else if (a == L"--hotkey") keys = next();
@@ -184,6 +193,13 @@ static int run(int argc, wchar_t** argv) {
         for (const auto& w : listWindows()) printf("%-32s %s\n", utf8(w.exe).c_str(), utf8(w.title).c_str());
         return 0;
     }
+    if (listMics) {
+        for (const auto& m : AudioDevices().microphones()) puts(utf8(m.name).c_str());
+        return 0;
+    }
+    if (audio != L"system" && audio != L"game" && audio != L"none")
+        throw std::runtime_error("--audio must be system, game or none");
+    if (mic.empty()) throw std::runtime_error("--mic needs a name, default or none");
     if (find.empty() == !foreground) {
         usage();
         return 2;
@@ -247,13 +263,34 @@ static int run(int argc, wchar_t** argv) {
     Converter conv(dev.get(), enc->width(), enc->height(), cfg.fps);
     CaptureSwitch cap(dev.get(), hwnd, mode, logLine);
 
+    std::optional<AudioDevices> devices;
+    AudioTracks tracks;
+    if (audio != L"none" || mic != L"none") devices.emplace();
+    if (audio != L"none") {
+        AudioSource src;
+        if (audio == L"game") {
+            src.kind = AudioSource::Game;
+            GetWindowThreadProcessId(hwnd, &src.pid);
+        }
+        tracks.push_back(std::make_unique<AudioTrack>(src, *devices, 192000, logLine));
+    }
+    if (mic != L"none") {
+        AudioSource src;
+        src.kind = mic == L"default" ? AudioSource::DefaultMic : AudioSource::NamedMic;
+        src.mic = mic;
+        tracks.push_back(std::make_unique<AudioTrack>(src, *devices, 128000, logLine));
+    }
+
     std::optional<RingBuffer> ring;
     std::optional<ClipSaver> saver;
     if (replay) {
-        // Sized for the encoder's peak rate, plus the keyframe group being evicted.
-        const size_t bytes = size_t(enc->codec()->rc_max_rate / 8) * size_t(keep + 2);
-        ring.emplace(bytes, int64_t(keep) * cfg.fps);
-        saver.emplace(*ring, enc->codec(), logLine);
+        // 2 s more than a clip needs, because a save waits for the audio to catch
+        // up, plus the keyframe group being evicted. Encoders overshoot their peak
+        // rate (1.25x) a little in fast motion, hence 1.4x.
+        const size_t bytes = size_t(double(enc->codec()->bit_rate) * 1.4 / 8) * size_t(keep + 3);
+        ring.emplace(bytes, int64_t(keep + 2) * cfg.fps);
+        for (auto& t : tracks) t->keep(keep + 4);
+        saver.emplace(*ring, enc->codec(), tracks, int64_t(keep) * cfg.fps, logLine);
         const auto& mem = ring->memory();
         logLine("buffer: " + std::to_string(keep) + " s, " + std::to_string(mem.size() >> 20) + " MB, " +
                 std::to_string(mem.locked() >> 20) + " MB locked in RAM");
@@ -272,24 +309,40 @@ static int run(int argc, wchar_t** argv) {
     if (g_stop) return 1;
 
     std::optional<Muxer> mux;
-    if (!replay) mux.emplace(utf8(out), enc->codec());
+    if (!replay) {
+        std::vector<AudioStreamInfo> info;
+        for (auto& t : tracks) info.push_back({t->codec(), t->title()});
+        mux.emplace(utf8(out), enc->codec(), info);
+    }
+    // Declared after the muxer and buffers, so the audio threads end first.
+    struct StopTracks {
+        AudioTracks& t;
+        ~StopTracks() { for (auto& a : t) a->stop(0); }
+    } stopTracks{tracks};
     int64_t bytes = 0, frames = 0, newestPts = -1;
     const Encoder::Sink sink = [&](AVPacket* p) {
         bytes += p->size;
         ++frames;
         newestPts = p->pts;
-        if (mux) mux->write(p);
+        if (mux) mux->write(p, 0);
         else ring->push({p->data, size_t(p->size), p->pts, p->dts, p->duration, (p->flags & AV_PKT_FLAG_KEY) != 0});
     };
 
     int64_t saveAt = -1;  // frame on screen when the hotkey was pressed
     int64_t warnedDrops = 0, warnedSqueeze = 0;
-    // The encoder runs a few frames behind, so a save waits for that frame.
+    double saveBy = 0;    // stop waiting for audio at this time
+    // The encoder runs a few frames behind and audio up to 0.3 s, so a save
+    // waits until both have reached that frame.
     // A press during a save is kept and handled right after it.
     const auto serveSave = [&](bool flushed) {
         if (saveAt < 0 || saver->busy() || (!flushed && newestPts < saveAt)) return;
+        // After a long wait for a previous save, end nearer to now: the start of
+        // the original minute may be gone.
+        const int64_t end = std::max(saveAt + 1, newestPts + 1 - cfg.fps);
+        for (auto& t : tracks)
+            if (!flushed && nowSec() < saveBy && t->reached() < av_rescale(end, AudioTimeline::kRate, cfg.fps)) return;
         saveAt = -1;
-        saver->start(clipName(folder, target.exe));
+        saver->start(clipName(folder, target.exe), end);
     };
     const auto pollHotkey = [&](int64_t frame) {
         MSG m;
@@ -297,6 +350,7 @@ static int run(int argc, wchar_t** argv) {
             if (frame < 0) continue;
             logLine(saver->busy() ? "hotkey: saving again after the current clip" : "hotkey: saving");
             saveAt = frame;
+            saveBy = nowSec() + 1;
         }
     };
 
@@ -311,6 +365,8 @@ static int run(int argc, wchar_t** argv) {
     }
 
     const double t0 = nowSec();
+    for (size_t i = 0; i < tracks.size(); ++i)
+        tracks[i]->start(t0, replay ? AudioTrack::Sink{} : [&mux, i](AVPacket* p) { mux->write(p, i + 1); });
     double nextReport = t0 + 60;
     int64_t tick = 0, missed = 0, freshCount = 1;
     double lastFresh = t0, longestStill = 0, work = 0, worst = 0;
@@ -332,6 +388,7 @@ static int run(int argc, wchar_t** argv) {
             if (begin >= nextReport) {
                 nextReport += 60;
                 logBuffer(*ring, cfg.fps);
+                for (auto& t : tracks) logLine(t->status());
                 const auto s = ring->stats();
                 if (s.squeezed > warnedSqueeze)
                     logLine("WARNING: the video is larger than expected, so the buffer holds less than asked");
@@ -358,6 +415,8 @@ static int run(int argc, wchar_t** argv) {
     }
     const double length = nowSec() - t0;
     enc->flush(sink);
+    for (auto& t : tracks) t->stop(double(tick) / cfg.fps);
+    for (auto& t : tracks) logLine(t->status());
     if (mux) {
         mux->finish();
     } else {
