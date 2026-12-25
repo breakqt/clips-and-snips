@@ -19,12 +19,16 @@ add_executable(clipper
   src/capture_dda.cpp
   src/capture_switch.cpp
   src/encoder.cpp
-  src/muxer.cpp)
+  src/muxer.cpp
+  src/locked_memory.cpp
+  src/ring_buffer.cpp
+  src/clip_saver.cpp
+  src/hotkey.cpp)
 target_compile_definitions(clipper PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
 target_compile_options(clipper PRIVATE /W4 /utf-8 /permissive- /EHsc)
 target_include_directories(clipper SYSTEM PRIVATE "${FFMPEG_DIR}/include")
 target_link_directories(clipper PRIVATE "${FFMPEG_DIR}/lib")
-target_link_libraries(clipper PRIVATE avcodec avformat avutil d3d11 dxgi dwmapi windowsapp)
+target_link_libraries(clipper PRIVATE avcodec avformat avutil d3d11 dxgi dwmapi windowsapp shell32 ole32)
 
 file(GLOB FFMPEG_DLLS
   "${FFMPEG_DIR}/bin/avcodec-*.dll" "${FFMPEG_DIR}/bin/avformat-*.dll"
@@ -36,3 +40,10 @@ add_executable(fullscreen_window EXCLUDE_FROM_ALL tests/fullscreen_window.cpp)
 target_compile_definitions(fullscreen_window PRIVATE UNICODE _UNICODE NOMINMAX)
 target_compile_options(fullscreen_window PRIVATE /utf-8 /EHsc)
 target_link_libraries(fullscreen_window PRIVATE d3d11 dxgi opengl32 gdi32 user32 windowsapp)
+
+enable_testing()
+add_executable(buffer_test tests/buffer_test.cpp src/ring_buffer.cpp src/locked_memory.cpp src/hotkey.cpp)
+target_compile_definitions(buffer_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_compile_options(buffer_test PRIVATE /W4 /utf-8 /permissive- /EHsc)
+target_link_libraries(buffer_test PRIVATE user32)
+add_test(NAME buffer COMMAND buffer_test)

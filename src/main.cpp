@@ -1,8 +1,13 @@
 #include "capture_switch.h"
+#include "clip_saver.h"
 #include "encoder.h"
+#include "hotkey.h"
 #include "muxer.h"
 #include <algorithm>
 #include <atomic>
+#include <optional>
+#include <psapi.h>
+#include <shlobj.h>
 #include <vector>
 
 static std::atomic<bool> g_stop{false};
@@ -84,25 +89,61 @@ static com_ptr<ID3D11Device> deviceFor(HMONITOR mon) {
     return dev;
 }
 
+static std::filesystem::path defaultFolder() {
+    PWSTR videos = nullptr;
+    const HRESULT hr = SHGetKnownFolderPath(FOLDERID_Videos, 0, nullptr, &videos);
+    std::filesystem::path p = SUCCEEDED(hr) ? videos : L"";
+    CoTaskMemFree(videos);
+    if (p.empty()) throw std::runtime_error("no Videos folder; choose one with --folder");
+    return p / L"Clipper";
+}
+
+static std::filesystem::path clipName(const std::filesystem::path& folder, const std::wstring& exe) {
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    wchar_t when[32];
+    swprintf_s(when, L" %04d-%02d-%02d %02d-%02d-%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    const std::wstring base = std::filesystem::path(exe).stem().wstring() + when;
+    std::filesystem::path p = folder / (base + L".mp4");
+    for (int i = 2; std::filesystem::exists(p); ++i) p = folder / (base + L" (" + std::to_wstring(i) + L").mp4");
+    return p;
+}
+
+static void logBuffer(const RingBuffer& ring, int fps) {
+    const auto s = ring.stats();
+    PROCESS_MEMORY_COUNTERS_EX m{};
+    GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&m), sizeof m);
+    char buf[160];
+    snprintf(buf, sizeof buf, "buffer: %.1f s, %zu of %zu MB used; whole process %zu MB", double(s.span) / fps,
+             s.used >> 20, s.capacity >> 20, size_t(m.PrivateUsage) >> 20);
+    logLine(buf);
+}
+
 static void usage() {
     puts("clipper --list\n"
+         "clipper --replay (--window TEXT | --foreground) [options]   keep the last minute, save on a hotkey\n"
          "clipper (--window TEXT | --foreground) [options]\n\n"
          "  --window TEXT    window whose exe or title contains TEXT\n"
          "  --foreground     whatever window is in front after the delay\n"
          "  --delay N        seconds to wait before picking the window (default 0)\n"
-         "  --seconds N      length to record, 0 = until Ctrl+C (default 10)\n"
+         "  --seconds N      length to run, 0 = until Ctrl+C (default 10, or 0 with --replay)\n"
          "  --fps N          default 60\n"
          "  --size WxH       default: the window's own size\n"
          "  --bitrate N      Mbps, default depends on size\n"
          "  --encoder NAME   force one, e.g. h264_amf, h264_nvenc, h264_qsv, libx264\n"
          "  --capture MODE   auto, wgc or dda (default auto)\n"
-         "  --out FILE       default clip.mp4");
+         "  --out FILE       default clip.mp4 (not used with --replay)\n\n"
+         "With --replay, nothing is written until the hotkey:\n"
+         "  --hotkey KEYS    e.g. Alt+F10 (default), Ctrl+Shift+S, Pause\n"
+         "  --buffer N       seconds to keep, 5-600 (default 60)\n"
+         "  --folder DIR     default Videos\\Clipper");
 }
 
 static int run(int argc, wchar_t** argv) {
-    std::wstring find, out = L"clip.mp4";
-    bool list = false, foreground = false;
-    int delay = 0, seconds = 10;
+    std::wstring find, out = L"clip.mp4", keys = L"Alt+F10";
+    std::filesystem::path folder;
+    bool list = false, foreground = false, replay = false;
+    int delay = 0, seconds = -1, keep = 60;
     EncoderConfig cfg;
     CaptureMode mode = CaptureMode::Auto;
 
@@ -114,6 +155,10 @@ static int run(int argc, wchar_t** argv) {
         };
         if (a == L"--list") list = true;
         else if (a == L"--foreground") foreground = true;
+        else if (a == L"--replay") replay = true;
+        else if (a == L"--hotkey") keys = next();
+        else if (a == L"--buffer") keep = std::stoi(next());
+        else if (a == L"--folder") folder = next();
         else if (a == L"--window") find = next();
         else if (a == L"--delay") delay = std::stoi(next());
         else if (a == L"--seconds") seconds = std::stoi(next());
@@ -143,8 +188,21 @@ static int run(int argc, wchar_t** argv) {
         usage();
         return 2;
     }
+    if (seconds == -1) seconds = replay ? 0 : 10;
     if (cfg.fps < 1 || cfg.fps > 240 || seconds < 0 || delay < 0)
         throw std::runtime_error("--fps must be 1-240; times can't be negative");
+    if (keep < 5 || keep > 600) throw std::runtime_error("--buffer must be 5-600 seconds");
+    if (replay) {
+        // Fail now, not at the moment of the first save.
+        if (folder.empty()) folder = defaultFolder();
+        std::error_code ec;
+        std::filesystem::create_directories(folder, ec);
+        if (!std::filesystem::is_directory(folder, ec))
+            throw std::runtime_error("can't use the clip folder " + utf8(folder.native()));
+        const Hotkey hk = Hotkey::parse(keys);
+        if (!RegisterHotKey(nullptr, 1, hk.mods | MOD_NOREPEAT, hk.vk))
+            throw std::runtime_error("another program already uses " + utf8(keys) + "; pick another with --hotkey");
+    }
 
     if (delay) {
         logLine("waiting " + std::to_string(delay) + " s, switch to the game now");
@@ -189,6 +247,21 @@ static int run(int argc, wchar_t** argv) {
     Converter conv(dev.get(), enc->width(), enc->height(), cfg.fps);
     CaptureSwitch cap(dev.get(), hwnd, mode, logLine);
 
+    std::optional<RingBuffer> ring;
+    std::optional<ClipSaver> saver;
+    if (replay) {
+        // Sized for the encoder's peak rate, plus the keyframe group being evicted.
+        const size_t bytes = size_t(enc->codec()->rc_max_rate / 8) * size_t(keep + 2);
+        ring.emplace(bytes, int64_t(keep) * cfg.fps);
+        saver.emplace(*ring, enc->codec(), logLine);
+        const auto& mem = ring->memory();
+        logLine("buffer: " + std::to_string(keep) + " s, " + std::to_string(mem.size() >> 20) + " MB, " +
+                std::to_string(mem.locked() >> 20) + " MB locked in RAM");
+        if (mem.lockError())
+            logLine("WARNING: Windows refused to lock the rest (error " + std::to_string(mem.lockError()) +
+                    "). Clips still work, but if RAM runs out Windows may page the buffer to disk.");
+    }
+
     logLine("waiting for the first picture");
     const double waitFrom = nowSec();
     while (!g_stop && !cap.tick(conv)) {
@@ -198,20 +271,47 @@ static int run(int argc, wchar_t** argv) {
     }
     if (g_stop) return 1;
 
-    Muxer mux(utf8(out), enc->codec());
-    int64_t bytes = 0, frames = 0;
+    std::optional<Muxer> mux;
+    if (!replay) mux.emplace(utf8(out), enc->codec());
+    int64_t bytes = 0, frames = 0, newestPts = -1;
     const Encoder::Sink sink = [&](AVPacket* p) {
         bytes += p->size;
         ++frames;
-        mux.write(p);
+        newestPts = p->pts;
+        if (mux) mux->write(p);
+        else ring->push({p->data, size_t(p->size), p->pts, p->dts, p->duration, (p->flags & AV_PKT_FLAG_KEY) != 0});
+    };
+
+    int64_t saveAt = -1;  // frame on screen when the hotkey was pressed
+    int64_t warnedDrops = 0, warnedSqueeze = 0;
+    // The encoder runs a few frames behind, so a save waits for that frame.
+    // A press during a save is kept and handled right after it.
+    const auto serveSave = [&](bool flushed) {
+        if (saveAt < 0 || saver->busy() || (!flushed && newestPts < saveAt)) return;
+        saveAt = -1;
+        saver->start(clipName(folder, target.exe));
+    };
+    const auto pollHotkey = [&](int64_t frame) {
+        MSG m;
+        while (PeekMessageW(&m, nullptr, WM_HOTKEY, WM_HOTKEY, PM_REMOVE)) {
+            if (frame < 0) continue;
+            logLine(saver->busy() ? "hotkey: saving again after the current clip" : "hotkey: saving");
+            saveAt = frame;
+        }
     };
 
     winrt::handle timer(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS));
     if (!timer) timer.attach(CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS));
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-    logLine("recording to " + utf8(out));
+    if (replay) {
+        pollHotkey(-1);  // presses from before there was anything to save
+        logLine("buffering, press " + utf8(keys) + " to save to " + utf8(folder.native()));
+    } else {
+        logLine("recording to " + utf8(out));
+    }
 
     const double t0 = nowSec();
+    double nextReport = t0 + 60;
     int64_t tick = 0, missed = 0, freshCount = 1;
     double lastFresh = t0, longestStill = 0, work = 0, worst = 0;
     bool fresh = true;
@@ -226,6 +326,22 @@ static int run(int argc, wchar_t** argv) {
         }
         longestStill = std::max(longestStill, begin - lastFresh);
         enc->encode(conv, fresh, tick, sink);
+        if (replay) {
+            pollHotkey(tick);
+            serveSave(false);
+            if (begin >= nextReport) {
+                nextReport += 60;
+                logBuffer(*ring, cfg.fps);
+                const auto s = ring->stats();
+                if (s.squeezed > warnedSqueeze)
+                    logLine("WARNING: the video is larger than expected, so the buffer holds less than asked");
+                if (s.dropped > warnedDrops)
+                    logLine("WARNING: a save was too slow for the disk; " + std::to_string(s.dropped - warnedDrops) +
+                            " frames were not buffered");
+                warnedSqueeze = s.squeezed;
+                warnedDrops = s.dropped;
+            }
+        }
 
         const double end = nowSec();
         work += end - begin;
@@ -242,16 +358,24 @@ static int run(int argc, wchar_t** argv) {
     }
     const double length = nowSec() - t0;
     enc->flush(sink);
-    mux.finish();
+    if (mux) {
+        mux->finish();
+    } else {
+        logBuffer(*ring, cfg.fps);
+        saver->wait();
+        serveSave(true);
+        saver->wait();
+    }
+    const std::string what = replay ? std::to_string(saver->saved()) + " clip(s) in " + utf8(folder.native()) : utf8(out);
 
     printf("\nSaved %s\n"
            "  length            %.1f s, %.1f Mbps\n"
-           "  frames            %lld written, %lld missed\n"
+           "  frames            %lld encoded, %lld missed\n"
            "  new pictures      %lld (%.0f%%); the rest repeat the previous one\n"
            "  longest still     %.2f s  (high during gameplay = frozen capture)\n"
            "  capture switches  %d, fullscreen sessions lost %d\n"
            "  work per frame    %.2f ms average, %.2f ms worst\n",
-           utf8(out).c_str(), length, bytes * 8 / 1e6 / std::max(length, 0.001), (long long)frames, (long long)missed,
+           what.c_str(), length, bytes * 8 / 1e6 / std::max(length, 0.001), (long long)frames, (long long)missed,
            (long long)(freshCount - 1), 100.0 * double(freshCount - 1) / double(std::max<int64_t>(frames, 1)),
            longestStill, cap.switches(), cap.ddaLosses(), 1000 * work / double(std::max<int64_t>(frames, 1)),
            1000 * worst);
