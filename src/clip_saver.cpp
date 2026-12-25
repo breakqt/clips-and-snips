@@ -48,6 +48,25 @@ void ClipSaver::start(std::function<std::filesystem::path()> name, int64_t end) 
     }
 }
 
+std::vector<MixInput> ClipSaver::copyAudio() {
+    std::vector<MixInput> out;
+    for (auto& a : audio_) {
+        MixInput t{a->codec(), {}};
+        for (PacketView v; a->ring().next(v);) {
+            FfPtr<AVPacket> p(av_packet_alloc());
+            if (!p) throw std::bad_alloc();
+            ffcheck(av_new_packet(p.get(), int(v.size)), "audio packet");
+            memcpy(p->data, v.data, v.size);
+            p->pts = v.pts;
+            p->dts = v.dts;
+            p->duration = v.duration;
+            t.packets.push_back(std::move(p));
+        }
+        out.push_back(std::move(t));
+    }
+    return out;
+}
+
 void ClipSaver::save(const std::filesystem::path& file, int64_t first) {
     const double began = nowSec();
     // Written under a temporary name, so a file called .mp4 is always complete.
@@ -56,23 +75,41 @@ void ClipSaver::save(const std::filesystem::path& file, int64_t first) {
     int64_t end = first, bytes = 0;
     try {
         struct Input {
-            RingBuffer* ring;
+            std::function<bool(PacketView&)> next;
             AVRational tb;
             int64_t offset;
             PacketView v;
             bool more;
         };
-        std::vector<Input> in{{&ring_, video_->time_base, first, {}, false}};
+        std::vector<Input> in{{[this](PacketView& v) { return ring_.next(v); }, video_->time_base, first, {}, false}};
         std::vector<AudioStreamInfo> info;
-        for (auto& a : audio_) {
-            const AVRational tb = a->codec()->time_base;
-            in.push_back({&a->ring(), tb, av_rescale_q(first, video_->time_base, tb), {}, false});
-            info.push_back({a->codec(), a->title()});
+        const auto addTrack = [&](const AVCodecContext* c, const std::vector<FfPtr<AVPacket>>& packets, const std::string& title) {
+            in.push_back({[&packets, n = size_t(0)](PacketView& v) mutable {
+                              if (n == packets.size()) return false;
+                              const AVPacket& p = *packets[n++];
+                              v = {p.data, size_t(p.size), p.pts, p.dts, p.duration, true};
+                              return true;
+                          },
+                          c->time_base, av_rescale_q(first, video_->time_base, c->time_base), {}, false});
+            info.push_back({c, title});
+        };
+        const std::vector<MixInput> tracks = copyAudio();
+        // Most players and chat apps play only the first track, so with a game and
+        // a mic that one holds both. The separate ones follow, for editing.
+        MixedAudio mix;
+        if (tracks.size() > 1) {
+            try {
+                mix = mixAudio(tracks);
+                addTrack(mix.codec.get(), mix.packets, "Game + microphone");
+            } catch (const std::exception& e) {
+                log_(std::string("WARNING: this clip has only separate audio tracks: ") + e.what());
+            }
         }
+        for (size_t i = 0; i < tracks.size(); ++i) addTrack(tracks[i].codec, tracks[i].packets, audio_[i]->title());
         Muxer mux(utf8(part), video_, info);
         FfPtr<AVPacket> pkt(av_packet_alloc());
         if (!pkt) throw std::bad_alloc();
-        for (auto& i : in) i.more = i.ring->next(i.v);
+        for (auto& i : in) i.more = i.next(i.v);
         for (;;) {
             // Oldest packet first, whichever track it is on.
             size_t s = in.size();
@@ -91,7 +128,7 @@ void ClipSaver::save(const std::filesystem::path& file, int64_t first) {
             mux.write(pkt.get(), s);
             if (s == 0) end = i.v.pts + i.v.duration;
             bytes += int64_t(i.v.size);
-            i.more = i.ring->next(i.v);
+            i.more = i.next(i.v);
         }
         mux.finish();
         std::filesystem::rename(part, file);

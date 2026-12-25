@@ -45,7 +45,7 @@ GPL is fine for personal use. If you later distribute it, the whole app must be 
   | 1440p60 | 50 Mbps | ~375 MB |
   | 4K60 | 80 Mbps | ~600 MB |
 
-- **Audio:** two AAC tracks. Game track defaults to all system audio, which **includes Discord voices**. A "game only" switch uses Windows per-process capture where available.
+- **Audio:** saved clips start with a mix of game and mic, because most players and chat apps play only the first track. The separate game and mic tracks follow it, for editing. A mic that arrives on one side of a stereo input is put on both. Game track defaults to all system audio, which **includes Discord voices**. A "game only" switch uses Windows per-process capture where available.
 - **Game detection:** foreground window, local Steam/Epic/GOG/Xbox install data, and Windows' own list of known games. It reads only the process path, never game memory. The buffer runs only while a game is detected, with a manual "capture this window" override.
 - **Wrong guesses:** the tray menu offers "Rename / reassign" and "Ignore this app". Choices are remembered per exe, with an option to move existing clips.
 - **Portable:** `config.json` sits beside the exe. The clip folder defaults to the Windows Videos folder; if a chosen drive is missing, it falls back there and tells you.
@@ -93,6 +93,7 @@ Each is one session, one commit, and one test you can do yourself.
   *Pass:* three games from different launchers sort correctly; a browser and a video player don't trigger it; with a small test cap, only the oldest unstarred clips are removed.
   *Built 2026-12-25, waiting for your test:* `clipper.exe` is now the tray app and `clipper-cli.exe` the old command line. Detection goes by install folder first (Steam, Epic, GOG, Xbox, Windows' own game list), then exe, so mod loaders and launchers in a game's folder resolve to the game. Stars live in `clips.json` in the clip folder; only clips listed there at their original size can be deleted. Unit tests cover settings, detection, pruning and moving clips. The real app filed the real `StardewModdingAPI.exe` as Stardew Valley, ignored a stand-in `chrome.exe`, and with a tiny cap kept only the newest clip. Still open: the other launchers, a real browser and video player, the sounds, tray notifications, and "Capture this window".
 - [ ] **M5: Clip browser + lossless trim.** Thumbnails, star toggle, preview with per-track mute, I/O trim keys, export. When an export finishes: **Copy file** (pastes straight into a chat app) and **Open folder** (with the file selected).
+  Clips from 2026-12-25 on have the mix as audio track 1: preview and export must use the separate tracks after it, not all three.
   *Pass:* the trimmed video stream is copied, not re-encoded, mutes apply in both preview and export, and both buttons work.
 - [ ] **M6: 19 MB export.** Same Copy file / Open folder buttons when it finishes.
   *Pass:* 15, 30 and 60 s clips all land under the cap, and you judge HUD text readable at each length.

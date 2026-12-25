@@ -30,7 +30,8 @@ add_library(core STATIC
   src/hotkey.cpp
   src/audio_timeline.cpp
   src/audio_wasapi.cpp
-  src/audio_track.cpp)
+  src/audio_track.cpp
+  src/audio_mix.cpp)
 target_compile_definitions(core PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
 target_compile_options(core PUBLIC $<$<COMPILE_LANGUAGE:CXX>:/W4 /utf-8 /permissive- /EHsc>)
 target_include_directories(core SYSTEM PUBLIC "${FFMPEG_DIR}/include")
@@ -86,3 +87,6 @@ add_test(NAME buffer COMMAND buffer_test)
 add_executable(library_test tests/library_test.cpp)
 target_link_libraries(library_test PRIVATE core)
 add_test(NAME library COMMAND library_test)
+add_executable(mix_test tests/mix_test.cpp)
+target_link_libraries(mix_test PRIVATE core)
+add_test(NAME mix COMMAND mix_test)

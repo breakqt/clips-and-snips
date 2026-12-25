@@ -1,4 +1,5 @@
 #pragma once
+#include "audio_mix.h"
 #include "audio_track.h"
 #include "encoder.h"
 #include "ring_buffer.h"
@@ -28,6 +29,7 @@ public:
 
 private:
     void save(const std::filesystem::path& file, int64_t first);
+    std::vector<MixInput> copyAudio();
     void release();
 
     RingBuffer& ring_;

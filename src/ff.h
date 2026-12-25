@@ -26,6 +26,7 @@ struct FfFree {
     void operator()(AVCodecContext* p) const { avcodec_free_context(&p); }
     void operator()(AVFrame* p) const { av_frame_free(&p); }
     void operator()(AVPacket* p) const { av_packet_free(&p); }
+    void operator()(AVCodecParameters* p) const { avcodec_parameters_free(&p); }
     void operator()(AVBufferRef* p) const { av_buffer_unref(&p); }
 };
 template <class T> using FfPtr = std::unique_ptr<T, FfFree>;

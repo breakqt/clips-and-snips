@@ -19,7 +19,7 @@ Muxer::Muxer(const std::string& path, const AVCodecContext* video, const std::ve
         v->disposition = AV_DISPOSITION_DEFAULT;
         for (const auto& a : audio) {
             AVStream* s = addStream(a.codec);
-            // Players play the default track only, so that is the game's.
+            // Players play the default track only, so that is the mix, or else the game's.
             if (s->index == 1) s->disposition = AV_DISPOSITION_DEFAULT;
             av_dict_set(&s->metadata, "handler_name", a.title.c_str(), 0);
             av_dict_set(&s->metadata, "title", a.title.c_str(), 0);
