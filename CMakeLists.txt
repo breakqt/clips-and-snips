@@ -39,12 +39,13 @@ add_library(core STATIC
   src/audio_track.cpp
   src/audio_mix.cpp
   src/media_file.cpp
-  src/exporter.cpp)
+  src/exporter.cpp
+  src/sized_export.cpp)
 target_compile_definitions(core PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
 target_compile_options(core PUBLIC $<$<COMPILE_LANGUAGE:CXX>:/W4 /utf-8 /permissive- /EHsc>)
 target_include_directories(core SYSTEM PUBLIC "${FFMPEG_DIR}/include")
 target_link_directories(core PUBLIC "${FFMPEG_DIR}/lib")
-target_link_libraries(core PUBLIC avcodec avformat avutil swresample d3d11 dxgi dwmapi windowsapp shell32 ole32
+target_link_libraries(core PUBLIC avcodec avformat avutil swresample swscale d3d11 dxgi dwmapi windowsapp shell32 ole32
   user32 advapi32 version mmdevapi avrt)
 
 # The app: lives in the tray, no console.
@@ -66,7 +67,8 @@ target_link_libraries(clipper-cli PRIVATE core)
 
 file(GLOB FFMPEG_DLLS
   "${FFMPEG_DIR}/bin/avcodec-*.dll" "${FFMPEG_DIR}/bin/avformat-*.dll"
-  "${FFMPEG_DIR}/bin/avutil-*.dll" "${FFMPEG_DIR}/bin/swresample-*.dll")
+  "${FFMPEG_DIR}/bin/avutil-*.dll" "${FFMPEG_DIR}/bin/swresample-*.dll"
+  "${FFMPEG_DIR}/bin/swscale-*.dll")
 add_custom_command(TARGET clipper POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${FFMPEG_DLLS} $<TARGET_FILE_DIR:clipper>)
 

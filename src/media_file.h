@@ -17,12 +17,14 @@ public:
     AVStream* stream(int i) const { return fmt_->streams[i]; }
     double duration() const { return duration_; }
     double frameTime() const { return frameTime_; }
+    int frameRate() const;  // the nominal one: frames missing from the clip don't lower it
 
     // The separate tracks. A ready-made mix of them in front is left out.
     const std::vector<AudioSource>& audio() const { return audio_; }
     int mix() const { return mix_; }  // stream of that mix, or -1
 
     std::vector<double> keyframes() const;
+    int64_t videoRate(double from, double to) const;  // bits a second in that part
 
     void select(const std::vector<int>& streams);  // read() skips all others
     void seek(int stream, double t);               // to the keyframe at or before t

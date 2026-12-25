@@ -20,6 +20,7 @@ Player::Player(ID3D11Device* dev, const std::filesystem::path& file, std::functi
     dev_->GetImmediateContext(ctx_.put());
     size_ = {info_.video()->codecpar->width, info_.video()->codecpar->height};
     keyframes_ = info_.keyframes();
+    frameRate_ = info_.frameRate();
     for (const auto& a : info_.audio()) {
         Track& t = tracks_.emplace_back();
         t.title = a.title;

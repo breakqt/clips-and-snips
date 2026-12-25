@@ -1,4 +1,6 @@
 #pragma once
+#include "audio_mix.h"
+#include "media_file.h"
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
@@ -10,6 +12,23 @@ struct TrimJob {
     std::vector<bool> muted;   // one per MediaFile::audio()
     bool separate = false;     // also keep each unmuted track, after the mix
 };
+
+struct ExportTrack {
+    MixInput in;  // timestamps are the clip's, not the export's
+    std::string title;
+    size_t next = 0;
+};
+
+struct ExportAudio {
+    std::vector<FfPtr<AVCodecContext>> codecs;  // the tracks point into these
+    std::vector<ExportTrack> tracks;
+    std::vector<MixInput> copies() const;  // to mix; throws if they can't be
+};
+
+// Streams of the tracks that aren't muted.
+std::vector<int> wantedAudio(const MediaFile& clip, const std::vector<bool>& muted);
+// Their packets from start to end, in seconds.
+ExportAudio loadAudio(MediaFile& clip, const std::vector<int>& streams, double start, double end);
 
 struct TrimResult {
     double start = 0, seconds = 0;

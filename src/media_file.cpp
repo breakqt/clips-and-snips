@@ -28,6 +28,32 @@ MediaFile::MediaFile(const std::filesystem::path& file) {
     if (v->avg_frame_rate.num > 0 && v->avg_frame_rate.den > 0) frameTime_ = 1 / av_q2d(v->avg_frame_rate);
 }
 
+int MediaFile::frameRate() const {
+    AVStream* v = video();
+    std::vector<int64_t> steps;
+    for (int i = 1, n = avformat_index_get_entries_count(v); i < n; ++i)
+        steps.push_back(avformat_index_get_entry(v, i)->timestamp - avformat_index_get_entry(v, i - 1)->timestamp);
+    double t = frameTime_;
+    if (!steps.empty()) {
+        const auto mid = steps.begin() + ptrdiff_t(steps.size() / 2);
+        std::nth_element(steps.begin(), mid, steps.end());
+        if (*mid > 0) t = double(*mid) * av_q2d(v->time_base);
+    }
+    return std::max(1, int(std::lround(1 / t)));
+}
+
+int64_t MediaFile::videoRate(double from, double to) const {
+    AVStream* v = video();
+    const double tb = av_q2d(v->time_base);
+    int64_t bytes = 0;
+    for (int i = 0, n = avformat_index_get_entries_count(v); i < n; ++i) {
+        const AVIndexEntry* e = avformat_index_get_entry(v, i);
+        const double at = double(e->timestamp) * tb;
+        if (at >= from && at < to) bytes += e->size;
+    }
+    return to > from ? int64_t(double(bytes) * 8 / (to - from)) : 0;
+}
+
 std::vector<double> MediaFile::keyframes() const {
     std::vector<double> out;
     AVStream* v = video();

@@ -1,10 +1,13 @@
 // Lossless trims of a clip made here: the video is copied bit for bit from a
 // keyframe, and the sound follows the mutes and stays in time.
+// Sized exports: under the limit, from the exact mark, and the sound in time.
 // With two paths: trims a real clip from 3.4 to 9 s into the second one.
+// With two paths, start, end and megabytes: a sized export of a real clip.
 #include "../src/audio_mix.h"
 #include "../src/exporter.h"
 #include "../src/media_file.h"
 #include "../src/muxer.h"
+#include "../src/sized_export.h"
 #include "../src/text.h"
 #include <cmath>
 #include <algorithm>
@@ -166,6 +169,44 @@ static double level(const std::vector<float>& a, double hz, double from, double 
     return 2 * std::hypot(s, c) / double(e - b);
 }
 
+// Brightness of one pixel in the first picture.
+static int firstPixel(const fs::path& file, int x, int y) {
+    MediaFile m(file);
+    const AVStream* s = m.video();
+    FfPtr<AVCodecContext> d(avcodec_alloc_context3(avcodec_find_decoder(s->codecpar->codec_id)));
+    avcodec_parameters_to_context(d.get(), s->codecpar);
+    ffcheck(avcodec_open2(d.get(), nullptr, nullptr), "decoder");
+    m.select({s->index});
+    FfPtr<AVPacket> p(av_packet_alloc());
+    FfPtr<AVFrame> f(av_frame_alloc());
+    while (m.read(p.get())) {
+        avcodec_send_packet(d.get(), p.get());
+        av_packet_unref(p.get());
+        if (avcodec_receive_frame(d.get(), f.get()) == 0) return f->data[0][y * f->linesize[0] + x];
+    }
+    avcodec_send_packet(d.get(), nullptr);
+    return avcodec_receive_frame(d.get(), f.get()) == 0 ? f->data[0][y * f->linesize[0] + x] : -1;
+}
+
+static void plans() {
+    const auto is = [](int w, int h, int fps, double s, int64_t limit, int lines, int rate, int64_t source = 0) {
+        const auto p = planSized(w, h, fps, source, s, limit);
+        const bool ok = p && p->height == lines && p->fps / p->every == rate;
+        if (!ok) printf("%dx%d@%d, %.0f s: got %d lines at %d\n", w, h, fps, s, p ? p->height : 0, p ? p->fps / p->every : 0);
+        return ok;
+    };
+    CHECK(is(1920, 1080, 60, 15, 19'000'000, 1080, 60));
+    CHECK(is(1920, 1080, 60, 30, 19'000'000, 1080, 30));
+    CHECK(is(1920, 1080, 60, 60, 19'000'000, 720, 30));
+    CHECK(is(2560, 1440, 60, 8, 19'000'000, 1440, 60));   // short enough to keep it all
+    CHECK(is(2560, 1440, 60, 15, 19'000'000, 1080, 60));
+    CHECK(is(1920, 1080, 144, 15, 19'000'000, 1080, 48));  // whole steps only
+    CHECK(is(1280, 720, 30, 5, 19'000'000, 720, 30));      // never scaled up
+    CHECK(is(1920, 1080, 60, 60, 19'000'000, 720, 30, 30'000'000));   // busy
+    CHECK(is(1920, 1080, 60, 60, 19'000'000, 1080, 60, 900'000));     // calm: fits as it is
+    CHECK(!planSized(1920, 1080, 60, 0, 3600, 19'000'000));
+}
+
 int wmain(int argc, wchar_t** argv) {
     av_log_set_level(AV_LOG_ERROR);
     if (argc == 3) {
@@ -178,6 +219,15 @@ int wmain(int argc, wchar_t** argv) {
                t.audio.size(), same ? "identical" : "DIFFERENT");
         return !same;
     }
+    if (argc == 6) {
+        std::atomic<float> progress{0};
+        const std::atomic<bool> cancel{false};
+        const double t = nowSec();
+        const auto r = exportSized({argv[1], argv[2], _wtof(argv[3]), _wtof(argv[4]), {}, false}, int64_t(_wtof(argv[5]) * 1e6), progress, cancel);
+        printf("from %.3f s, %.3f s long, %lld bytes, took %.1f s\n", r.start, r.seconds, r.bytes, nowSec() - t);
+        return 0;
+    }
+    plans();
     const fs::path dir = fs::temp_directory_path() / L"clipper export t\u00e9st";
     fs::remove_all(dir);
     fs::create_directories(dir);
@@ -244,6 +294,31 @@ int wmain(int argc, wchar_t** argv) {
         t = readAll(to);
         CHECK(t.audio.size() == 1);
         heard(t.audio[0], true, true);
+
+        // From 2.7 s exactly: the tones land at 0.3-1.3 s and 1.3-2.3 s.
+        const std::atomic<bool> go{false}, stop{true};
+        for (const int64_t limit : {90'000, 150'000, 400'000}) {
+            const auto r = exportSized({clip, to, 2.7, 5.5, {false, false}, true}, limit, progress, go);
+            CHECK(std::abs(r.start - 2.7) < 0.001 && std::abs(r.seconds - 2.8) < 0.001 && progress == 1);
+            CHECK(r.bytes <= limit && r.bytes == int64_t(fs::file_size(to)));
+            t = readAll(to);
+            CHECK(t.video.size() == 84 && t.audio.size() == 1);
+            CHECK(std::abs(*std::min_element(t.videoTimes.begin(), t.videoTimes.end())) < 0.001);
+            CHECK(std::abs(level(t.audio[0], 500, 0.35, 1.25) - 0.3) < 0.03 && std::abs(level(t.audio[0], 2000, 1.35, 2.25) - 0.3) < 0.03);
+            CHECK(level(t.audio[0], 500, 1.35, 2.25) < 0.01 && level(t.audio[0], 2000, 0.35, 1.25) < 0.01);
+            CHECK(std::abs(firstPixel(to, 50, 50) - (50 + 50 + 81 * 3) % 256) < 12);  // frame 81 is the one at 2.7 s
+        }
+        exportSized({clip, to, 2.7, 5.5, {true, false}, false}, 400'000, progress, go);
+        t = readAll(to);
+        CHECK(t.audio.size() == 1 && t.titles[0] == "Microphone" && level(t.audio[0], 500, 0.35, 1.25) < 0.01);
+        exportSized({clip, to, 2.7, 5.5, {true, true}, false}, 400'000, progress, go);
+        CHECK(readAll(to).audio.empty());
+        fs::remove(to);
+        bool stopped = false;
+        try { exportSized({clip, to, 0, 6, {}, false}, 400'000, progress, stop); } catch (const std::exception&) { stopped = true; }
+        CHECK(stopped && !fs::exists(to) && !fs::exists(dir / L"trim.mp4.part"));
+        for (const auto& e : fs::directory_iterator(fs::temp_directory_path()))
+            CHECK(!e.path().filename().native().starts_with(L"clipper-export-" + std::to_wstring(GetCurrentProcessId())));
 
         bool threw = false;
         try { exportTrim({clip, to, 5, 4, {}, false}, progress); } catch (const std::exception&) { threw = true; }

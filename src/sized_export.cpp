@@ -1,0 +1,300 @@
+#include "sized_export.h"
+#include "muxer.h"
+#include "text.h"
+#include <algorithm>
+#include <cmath>
+#include <functional>
+
+namespace fs = std::filesystem;
+
+std::optional<SizedPlan> planSized(int width, int height, int fps, int64_t sourceRate, double seconds, int64_t limit) {
+    if (width < 2 || height < 2 || fps < 1 || seconds <= 0) return {};
+    const double total = double(limit) * 8 * 0.98 / seconds;
+    SizedPlan p;
+    p.fps = fps;
+    p.audioRate = std::clamp(int64_t(total * 0.05) / 1000 * 1000, int64_t(64'000), int64_t(160'000));
+    const double rate = total - double(p.audioRate);
+    if (rate < 100'000) return {};
+
+    // Bits per pixel a picture needs: 0.055 for a busy game, less if the recorder needed little itself.
+    double need = 0.055;
+    if (sourceRate > 0) need = std::min(need, 0.6 * double(sourceRate) / (double(width) * height * fps));
+
+    // Whole steps only: every other frame is smooth, two out of three is not.
+    const auto step = [&](int most) { return std::max(1, int(std::ceil(double(fps) / most - 0.05))); };
+    const auto use = [&](int lines, int most) {
+        const double k = std::min({1.0, double(lines) / std::min(width, height), 3840.0 / std::max(width, height)});
+        p.width = std::max(2, int(std::lround(width * k / 2)) * 2);
+        p.height = std::max(2, int(std::lround(height * k / 2)) * 2);
+        p.every = step(most);
+        p.videoRate = int64_t(rate);
+        p.quality = rate * p.every / (double(p.width) * p.height * fps) / need;
+        return p.quality >= 1;
+    };
+    const bool fits = use(2160, 60) || use(1440, 60) || use(1080, 60) || use(1080, 30) || use(900, 30) || use(720, 30) ||
+                      use(540, 30) || use(360, 30);
+    (void)fits;  // if not even the last one does, it is still the best there is
+    // More than this can't be seen, so a short or calm clip comes out smaller than the limit.
+    if (sourceRate > 0) p.videoRate = std::min(p.videoRate, std::max(sourceRate * 3 / 2, int64_t(100'000)));
+    p.videoRate = std::min(p.videoRate, int64_t(0.25 * p.width * p.height * p.fps / p.every));
+    return p;
+}
+
+namespace {
+
+// x264's notes from the first pass, gone when this is.
+struct TempFolder {
+    fs::path path;
+    TempFolder() {
+        path = fs::temp_directory_path() / (L"clipper-export-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+        fs::create_directories(path);
+    }
+    ~TempFolder() {
+        std::error_code ignored;
+        fs::remove_all(path, ignored);
+    }
+};
+
+class SizedVideo {
+public:
+    using Sink = std::function<void(const AVPacket*)>;
+
+    SizedVideo(const TrimJob& job, const SizedPlan& plan, const std::atomic<bool>& cancel)
+        : src_(job.from), in_(job.in), out_(job.out), plan_(plan), cancel_(cancel) {}
+
+    double start() const { return start_; }     // of the first frame kept; known after a pass
+    int64_t frames() const { return frames_; }  // length in output frames
+
+    // One pass over the whole trim. ready is called before the first packet.
+    void run(int pass, int64_t rate, const std::string& stats, const std::function<void(const AVCodecContext*)>& ready,
+             const Sink& sink, const std::function<void(float)>& progress) {
+        const AVStream* v = src_.video();
+        const AVCodec* codec = avcodec_find_decoder(v->codecpar->codec_id);
+        if (!codec) throw std::runtime_error("no decoder for this clip");
+        FfPtr<AVCodecContext> dec(avcodec_alloc_context3(codec));
+        FfPtr<AVPacket> pkt(av_packet_alloc());
+        FfPtr<AVFrame> f(av_frame_alloc());
+        if (!dec || !pkt || !f) throw std::bad_alloc();
+        ffcheck(avcodec_parameters_to_context(dec.get(), v->codecpar), "video parameters");
+        dec->pkt_timebase = v->time_base;
+        dec->thread_count = 0;
+        ffcheck(avcodec_open2(dec.get(), codec, nullptr), "open video decoder");
+        openEncoder(pass, rate, stats);
+        if (ready) ready(enc_.get());
+
+        const double tb = av_q2d(v->time_base), half = 0.5 / plan_.fps;
+        int64_t last = -1;
+        start_ = -1;
+        bool past = false;
+        const auto receive = [&] {
+            for (;;) {
+                const int r = avcodec_receive_frame(dec.get(), f.get());
+                if (r == AVERROR(EAGAIN) || r == AVERROR_EOF) return;
+                ffcheck(r, "decode video");
+                const double at = double(f->best_effort_timestamp) * tb;
+                if (at >= out_ - 0.001) past = true;
+                if (past || at < in_ - half) continue;
+                if (start_ < 0) start_ = at;
+                // Counted from the clip's clock, so a frame it is missing stays a gap and the sound stays in time.
+                const int64_t n = std::llround((at - start_) * plan_.fps) / plan_.every;
+                if (n <= last) continue;
+                last = n;
+                encode(scaled(f.get()).get(), n, sink);
+                progress(std::clamp(float((at - in_) / (out_ - in_)), 0.f, 1.f));
+            }
+        };
+        src_.select({v->index});
+        src_.seek(v->index, std::max(0.0, in_ - half));
+        while (!past && src_.read(pkt.get())) {
+            if (cancel_) throw std::runtime_error("cancelled");
+            // Damaged packets cost a picture, not the export.
+            const int r = avcodec_send_packet(dec.get(), pkt.get());
+            av_packet_unref(pkt.get());
+            if (r != AVERROR_INVALIDDATA) ffcheck(r, "decode video");
+            receive();
+        }
+        if (!past) {
+            ffcheck(avcodec_send_packet(dec.get(), nullptr), "decode video");
+            receive();
+        }
+        if (last < 0) throw std::runtime_error("nothing to export there");
+        frames_ = last + 1;
+        encode(nullptr, 0, sink);
+        enc_.reset();  // completes the notes for the next pass
+    }
+
+private:
+    void openEncoder(int pass, int64_t rate, const std::string& stats) {
+        const AVCodec* codec = avcodec_find_encoder_by_name("libx264");
+        if (!codec) throw std::runtime_error("no x264 in this FFmpeg build");
+        enc_.reset(avcodec_alloc_context3(codec));
+        if (!enc_) throw std::bad_alloc();
+        AVCodecContext* x = enc_.get();
+        const AVCodecParameters* from = src_.video()->codecpar;
+        x->width = plan_.width;
+        x->height = plan_.height;
+        x->pix_fmt = AV_PIX_FMT_YUV420P;
+        x->framerate = av_make_q(plan_.fps, plan_.every);
+        x->time_base = av_inv_q(x->framerate);
+        x->bit_rate = rate;
+        x->gop_size = 5 * plan_.fps / plan_.every;
+        x->color_range = from->color_range;
+        x->colorspace = from->color_space;
+        x->color_primaries = from->color_primaries;
+        x->color_trc = from->color_trc;
+        x->chroma_sample_location = from->chroma_location;
+        x->flags |= AV_CODEC_FLAG_GLOBAL_HEADER | (pass == 1 ? AV_CODEC_FLAG_PASS1 : AV_CODEC_FLAG_PASS2);
+        AVDictionary* o = nullptr;
+        av_dict_set(&o, "preset", "slow", 0);
+        av_dict_set(&o, "stats", stats.c_str(), 0);
+        const int r = avcodec_open2(x, codec, &o);
+        av_dict_free(&o);
+        ffcheck(r, "open x264");
+    }
+
+    FfPtr<AVFrame> scaled(const AVFrame* f) {
+        if (f->width == plan_.width && f->height == plan_.height && f->format == AV_PIX_FMT_YUV420P) {
+            FfPtr<AVFrame> same(av_frame_clone(f));
+            if (!same) throw std::bad_alloc();
+            return same;
+        }
+        if (!sws_) {
+            sws_.reset(sws_alloc_context());
+            if (!sws_) throw std::bad_alloc();
+            sws_->flags = SWS_LANCZOS | SWS_ACCURATE_RND;
+            sws_->threads = 0;
+        }
+        FfPtr<AVFrame> out(av_frame_alloc());
+        if (!out) throw std::bad_alloc();
+        out->format = AV_PIX_FMT_YUV420P;
+        out->width = plan_.width;
+        out->height = plan_.height;
+        // The same colours on both sides, so only the size changes.
+        out->color_range = f->color_range;
+        out->colorspace = f->colorspace;
+        out->color_primaries = f->color_primaries;
+        out->color_trc = f->color_trc;
+        out->chroma_location = f->chroma_location;
+        ffcheck(av_frame_get_buffer(out.get(), 0), "picture");
+        ffcheck(sws_scale_frame(sws_.get(), out.get(), f), "scale picture");
+        return out;
+    }
+
+    void encode(AVFrame* f, int64_t pts, const Sink& sink) {
+        if (f) {
+            f->pts = pts;
+            f->duration = 1;
+            f->pict_type = AV_PICTURE_TYPE_NONE;  // or x264 repeats the clip's keyframes
+            f->flags &= ~AV_FRAME_FLAG_KEY;
+        }
+        ffcheck(avcodec_send_frame(enc_.get(), f), "encode video");
+        FfPtr<AVPacket> p(av_packet_alloc());
+        if (!p) throw std::bad_alloc();
+        for (;;) {
+            const int r = avcodec_receive_packet(enc_.get(), p.get());
+            if (r == AVERROR(EAGAIN) || r == AVERROR_EOF) return;
+            ffcheck(r, "encode video");
+            if (p->duration <= 0) p->duration = 1;
+            if (sink) sink(p.get());
+            av_packet_unref(p.get());
+        }
+    }
+
+    MediaFile src_;
+    double in_, out_;
+    SizedPlan plan_;
+    const std::atomic<bool>& cancel_;
+    FfPtr<AVCodecContext> enc_;
+    FfPtr<SwsContext> sws_;
+    double start_ = -1;
+    int64_t frames_ = 0;
+};
+
+}  // namespace
+
+TrimResult exportSized(const TrimJob& job, int64_t limit, std::atomic<float>& progress, const std::atomic<bool>& cancel) {
+    if (job.out <= job.in) throw std::runtime_error("the end is before the start");
+    MediaFile sound(job.from);
+    const AVCodecParameters* par = sound.video()->codecpar;
+    const auto plan = planSized(par->width, par->height, sound.frameRate(), sound.videoRate(job.in, job.out), job.out - job.in, limit);
+    if (!plan) throw std::runtime_error("too long for this size; trim it first");
+
+    const TempFolder temp;
+    const std::string stats = utf8((temp.path / L"pass").native());
+    SizedVideo video(job, *plan, cancel);
+    video.run(1, plan->videoRate, stats, {}, {}, [&](float p) { progress = p * 0.3f; });
+    const double start = video.start(), seconds = double(video.frames()) * plan->every / plan->fps;
+
+    ExportAudio audio = loadAudio(sound, wantedAudio(sound, job.muted), start, job.out);
+    auto& tracks = audio.tracks;
+    const AVCodecContext* only = tracks.size() == 1 ? tracks[0].in.codec : nullptr;
+    // A lone track in some other format is copied as it is.
+    if (tracks.size() > 1 || (only && only->codec_id == AV_CODEC_ID_AAC && only->sample_rate == 48000 && only->ch_layout.nb_channels == 2)) {
+        MixedAudio mix = mixAudio(audio.copies(), plan->audioRate);
+        const std::string title = tracks.size() > 1 ? kMixTitle : tracks[0].title;
+        tracks.clear();
+        audio.codecs.push_back(std::move(mix.codec));
+        tracks.push_back({{audio.codecs.back().get(), std::move(mix.packets)}, title});
+    }
+    // What the video has to share the file with, the file's own tables included.
+    int64_t rest = 6000 + video.frames() * 20;
+    for (const auto& t : tracks)
+        for (const auto& p : t.in.packets) rest += p->size + 12;
+    const double room = double(limit - rest) * 8 / seconds;
+
+    // Written under a temporary name, so a file called .mp4 is always complete.
+    fs::path part = job.to;
+    part += L".part";
+    try {
+        double rate = std::min(double(plan->videoRate), room * 0.99);
+        for (int tries = 0;; ++tries) {
+            if (rate < 50'000) throw std::runtime_error("too long for this size; trim it first");
+            std::unique_ptr<Muxer> mux;
+            std::vector<AudioStreamInfo> info;
+            for (auto& t : tracks) {
+                info.push_back({t.in.codec, t.title});
+                t.next = 0;
+            }
+            const double tick = double(plan->every) / plan->fps;
+            const auto writeAudio = [&](double until) {  // seconds into the export
+                for (size_t i = 0; i < tracks.size(); ++i) {
+                    ExportTrack& t = tracks[i];
+                    const AVRational tb = t.in.codec->time_base;
+                    const int64_t zero = std::llround(start / av_q2d(tb));
+                    for (; t.next < t.in.packets.size(); ++t.next) {
+                        const AVPacket* p = t.in.packets[t.next].get();
+                        if (double(p->pts - zero) * av_q2d(tb) > until) break;
+                        if (p->pts < zero) continue;
+                        FfPtr<AVPacket> q(av_packet_clone(p));  // the next try needs the original
+                        if (!q) throw std::bad_alloc();
+                        q->pts = q->dts = p->pts - zero;
+                        mux->write(q.get(), i + 1);
+                    }
+                }
+            };
+            video.run(
+                2, int64_t(rate), stats,
+                [&](const AVCodecContext* c) { mux = std::make_unique<Muxer>(utf8(part.native()), c, info, true); },
+                [&](const AVPacket* p) {
+                    writeAudio(double(p->dts) * tick);
+                    mux->write(p, 0);
+                },
+                [&](float p) { progress = 0.3f + p * 0.69f; });
+            writeAudio(seconds);
+            mux->finish();
+            mux.reset();
+            const int64_t size = int64_t(fs::file_size(part));
+            if (size <= limit) break;
+            if (tries == 4) throw std::runtime_error("it won't fit in this size; trim it first");
+            // Over: aim lower by what it missed by, and a little more.
+            rate = std::min(rate * 0.97, rate - double(size - limit) * 8 / seconds * 1.1);
+        }
+        fs::rename(part, job.to);
+    } catch (...) {
+        std::error_code ignored;
+        fs::remove(part, ignored);
+        throw;
+    }
+    progress = 1;
+    return {start, seconds, int64_t(fs::file_size(job.to))};
+}

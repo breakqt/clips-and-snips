@@ -23,5 +23,5 @@ struct MixedAudio {
 };
 
 // Several AAC tracks played together as one, for players that only play the first.
-// No packets come back if none went in.
-MixedAudio mixAudio(const std::vector<MixInput>& in);
+// No packets come back if none went in. bitrate 0 = the highest of the inputs.
+MixedAudio mixAudio(const std::vector<MixInput>& in, int64_t bitrate = 0);

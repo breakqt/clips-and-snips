@@ -9,7 +9,7 @@ AVStream* Muxer::addStream(const AVCodecContext* c) {
     return s;
 }
 
-Muxer::Muxer(const std::string& path, const AVCodecContext* video, const std::vector<AudioStreamInfo>& audio) {
+Muxer::Muxer(const std::string& path, const AVCodecContext* video, const std::vector<AudioStreamInfo>& audio, bool fastStart) {
     try {
         ffcheck(avformat_alloc_output_context2(&fmt_, nullptr, "mp4", path.c_str()), "MP4");
         AVStream* v = addStream(video);
@@ -25,7 +25,11 @@ Muxer::Muxer(const std::string& path, const AVCodecContext* video, const std::ve
             av_dict_set(&s->metadata, "title", a.title.c_str(), 0);
         }
         ffcheck(avio_open(&fmt_->pb, path.c_str(), AVIO_FLAG_WRITE), "open output file");
-        ffcheck(avformat_write_header(fmt_, nullptr), "write header");
+        AVDictionary* o = nullptr;
+        if (fastStart) av_dict_set(&o, "movflags", "+faststart", 0);
+        const int r = avformat_write_header(fmt_, &o);
+        av_dict_free(&o);
+        ffcheck(r, "write header");
         open_ = true;
     } catch (...) {
         if (fmt_) avio_closep(&fmt_->pb);

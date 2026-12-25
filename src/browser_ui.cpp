@@ -3,6 +3,7 @@
 #include "config.h"
 #include "exporter.h"
 #include "player.h"
+#include "sized_export.h"
 #include "text.h"
 #include "thumbnails.h"
 #include <algorithm>
@@ -181,7 +182,7 @@ private:
 
 class Browser {
 public:
-    Browser(HINSTANCE inst, int show, fs::path root) : library_(std::move(root)) {
+    Browser(HINSTANCE inst, int show, fs::path root, int64_t limitBytes) : library_(std::move(root)), limitBytes_(limitBytes) {
         WNDCLASSEXW wc{sizeof wc};
         wc.lpfnWndProc = [](HWND h, UINT m, WPARAM w, LPARAM l) -> LRESULT {
             auto* b = reinterpret_cast<Browser*>(GetWindowLongPtrW(h, GWLP_USERDATA));
@@ -218,7 +219,8 @@ public:
 
     ~Browser() {
         ShowWindow(wnd_, SW_HIDE);
-        if (exportThread_.joinable()) exportThread_.join();  // copying takes a moment; let it finish
+        cancel_ = true;  // stops a small export; a lossless one takes a moment, so it finishes
+        if (exportThread_.joinable()) exportThread_.join();
         SetWindowLongPtrW(wnd_, GWLP_USERDATA, 0);
         if (watch_ != INVALID_HANDLE_VALUE) FindCloseChangeNotification(watch_);
         player_.reset();
@@ -536,7 +538,7 @@ private:
         if (hit(ImGuiKey_Escape)) close();
     }
 
-    void startExport() {
+    void startExport(bool sized) {
         if (exporting_) return;
         if (exportThread_.joinable()) exportThread_.join();
         TrimJob job;
@@ -550,12 +552,19 @@ private:
         note_.clear();
         progress_ = 0;
         exportError_.clear();
+        cancel_ = false;
+        smallExport_ = sized;
         try {
-            job.to = ClipLibrary::exportPath(library_.root(), job.from);
+            job.to = ClipLibrary::exportPath(library_.root(), job.from, sized ? wide(limitText()) : L"trim");
             exporting_ = true;
-            exportThread_ = std::thread([this, job, h = wnd_] {
+            // A running game goes first. The window keeps up, being the higher thread of the two.
+            if (sized) {
+                SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+                SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+            }
+            exportThread_ = std::thread([this, job, sized, limit = limitBytes_, h = wnd_] {
                 try {
-                    result_ = exportTrim(job, progress_);
+                    result_ = sized ? exportSized(job, limit, progress_, cancel_) : exportTrim(job, progress_);
                 } catch (const std::exception& e) {
                     exportError_ = e.what();
                 }
@@ -565,6 +574,7 @@ private:
             exportTo_ = job.to;
         } catch (const std::exception& e) {
             exporting_ = false;
+            normalPriority();
             problem_ = "Export failed: " + std::string(e.what());
         }
     }
@@ -573,8 +583,35 @@ private:
         if (!exportDone_.exchange(false)) return;
         exportThread_.join();
         exporting_ = false;
+        normalPriority();
         if (exportError_.empty()) exported_ = exportTo_;
-        else problem_ = "Export failed: " + exportError_;
+        else if (!cancel_) problem_ = "Export failed: " + exportError_;
+    }
+
+    static void normalPriority() {
+        SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+    }
+
+    std::string limitText() const {
+        char buf[32];
+        snprintf(buf, sizeof buf, "%gMB", double(limitBytes_) / 1e6);
+        return buf;
+    }
+
+    // What the small export would look like, as the trim stands now.
+    std::string smallForecast() const {
+        const SIZE s = player_->size();
+        const auto p = planSized(s.cx, s.cy, player_->frameRate(), player_->videoRate(in_, out_), out_ - in_, limitBytes_);
+        if (!p) return "Too long to fit in " + limitText() + ". Trim it first.";
+        char buf[160];
+        snprintf(buf, sizeof buf, "%s: exactly %s to %s, %dx%d at %.0f fps, %.1f Mbps. %s", limitText().c_str(), clock(in_).c_str(),
+                 clock(out_).c_str(), p->width, p->height, double(p->fps) / p->every, double(p->videoRate) / 1e6,
+                 p->quality >= 1.8    ? "Should look sharp."
+                 : p->quality >= 1.25 ? "Fast motion will soften a little."
+                 : p->quality >= 0.7  ? "Fast motion will look soft."
+                                      : "Will look poor; a shorter trim helps.");
+        return buf;
     }
 
     // ---- drawing
@@ -784,7 +821,7 @@ private:
 
         // Everything below the picture has a fixed height; the picture gets the rest.
         const float rowH = ImGui::GetFrameHeightWithSpacing();
-        const float below = 46 * scale_ + rowH * 5 + ImGui::GetTextLineHeightWithSpacing() * 2;
+        const float below = 46 * scale_ + rowH * 5 + ImGui::GetTextLineHeightWithSpacing() * 3;
         const bool sound = !player_->tracks().empty();
         const float mixer = sound ? mixerWidth() + ImGui::GetStyle().ItemSpacing.x : 0;
         const ImVec2 room{ImGui::GetContentRegionAvail().x - mixer, std::max(80 * scale_, ImGui::GetContentRegionAvail().y - below)};
@@ -840,30 +877,39 @@ private:
         }
 
         const double start = snapToKeyframe(player_->keyframes(), in_);
-        std::string text = "Exports " + clock(start) + " to " + clock(out_) + " (" + clock(out_ - start) + ")";
+        std::string text = "Lossless: " + clock(start) + " to " + clock(out_) + " (" + clock(out_ - start) + ")";
         if (in_ - start >= 0.05) {
             char buf[96];
             snprintf(buf, sizeof buf, ". Starts %.1f s before your mark: a lossless cut needs a keyframe.", in_ - start);
             text += buf;
         }
         ImGui::TextDisabled("%s", text.c_str());
+        ImGui::TextDisabled("%s", smallForecast().c_str());
 
         ImGui::BeginDisabled(exporting_);
         ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(176, 44, 44, 255));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(204, 56, 56, 255));
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, IM_COL32(222, 70, 70, 255));
-        if (ImGui::Button("Export lossless")) startExport();
+        if (ImGui::Button("Export lossless")) startExport(false);
+        ImGui::SameLine();
+        if (ImGui::Button(("Export under " + limitText()).c_str())) startExport(true);
         ImGui::PopStyleColor(3);
         ImGui::EndDisabled();
         if (unmuted > 1) {
             ImGui::SameLine();
             ImGui::Checkbox("Keep separate tracks too", &separate_);
-            ImGui::SetItemTooltip("Off: one track with everything that isn't muted.\n"
+            ImGui::SetItemTooltip("Lossless export only.\n"
+                                  "Off: one track with everything that isn't muted.\n"
                                   "On: the same, followed by each track on its own, for editing.");
         }
 
         if (exporting_) {
-            ImGui::ProgressBar(progress_, {-1, 0});
+            const float cancelWidth = ImGui::CalcTextSize("Cancel").x + ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetStyle().ItemSpacing.x;
+            ImGui::ProgressBar(progress_, {smallExport_ ? -cancelWidth : -1, 0});
+            if (smallExport_) {
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel")) cancel_ = true;
+            }
         } else if (!problem_.empty()) {
             ImGui::TextColored(ImColor(kAccent), "%s", problem_.c_str());
         } else if (!exported_.empty()) {
@@ -958,19 +1004,27 @@ private:
     std::thread exportThread_;
     std::atomic<bool> exportDone_{false};
     std::atomic<float> progress_{0};
+    std::atomic<bool> cancel_{false};
+    bool smallExport_ = false;
+    int64_t limitBytes_;
     TrimResult result_;        // these two belong to the export until exportDone_
     std::string exportError_;
     fs::path exportTo_, exported_;
 };
 
+struct Settings {
+    fs::path folder;
+    int64_t limitBytes;
+};
+
 // Where the recorder puts its clips, by the same rule.
-static fs::path clipFolder() {
+static Settings settings() {
     wchar_t buf[MAX_PATH * 4];
     buf[GetModuleFileNameW(nullptr, buf, DWORD(std::size(buf)))] = 0;
     const fs::path dir = fs::path(buf).parent_path();
     std::error_code ec;
+    Config cfg;
     if (fs::exists(dir / L"config.json", ec)) {
-        Config cfg;
         try {
             cfg = Config::parse(readFile(dir / L"config.json"));
         } catch (const std::exception&) {
@@ -978,12 +1032,13 @@ static fs::path clipFolder() {
         }
         if (!cfg.clipFolder.empty()) {
             const fs::path p = (dir / cfg.clipFolder).lexically_normal();
-            if (fs::is_directory(p, ec)) return p;
+            if (fs::is_directory(p, ec)) return {p, std::llround(cfg.exportLimitMB * 1e6)};
         }
     }
+    const int64_t limit = std::llround(cfg.exportLimitMB * 1e6);
     const fs::path videos = ClipLibrary::defaultFolder();
     fs::create_directories(videos);
-    return videos;
+    return {videos, limit};
 }
 
 int runBrowser(HINSTANCE inst, int show, const wchar_t* folder) {
@@ -999,7 +1054,9 @@ int runBrowser(HINSTANCE inst, int show, const wchar_t* folder) {
     std::wstring error;
     try {
         winrt::init_apartment(winrt::apartment_type::single_threaded);
-        Browser b(inst, show, *folder ? fs::absolute(folder) : clipFolder());
+        Settings s = settings();
+        if (*folder) s.folder = fs::absolute(folder);
+        Browser b(inst, show, s.folder, s.limitBytes);
         b.run();
         return 0;
     } catch (const winrt::hresult_error& e) {

@@ -63,6 +63,7 @@ Config Config::parse(const std::string& json) {
     read(o, L"microphone", c.microphone);
     read(o, L"clipFolder", c.clipFolder);
     read(o, L"storageLimitGB", c.storageLimitGB, 0, 1e6);
+    read(o, L"exportLimitMB", c.exportLimitMB, 1, 4000);
     read(o, L"saveSound", c.saveSound);
     Hotkey::parse(c.hotkey);
     oneOf(L"capture", c.capture, {L"auto", L"wgc", L"dda"});
@@ -102,6 +103,7 @@ std::string Config::json() const {
     s += "  \"microphone\": " + jsonText(microphone) + ",\n";
     s += "  \"clipFolder\": " + jsonText(clipFolder) + ",\n";
     s += "  \"storageLimitGB\": " + num(storageLimitGB) + ",\n";
+    s += "  \"exportLimitMB\": " + num(exportLimitMB) + ",\n";
     s += std::string("  \"saveSound\": ") + (saveSound ? "true" : "false") + ",\n";
     s += "  \"apps\": [";
     for (size_t i = 0; i < apps.size(); ++i) {

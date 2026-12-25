@@ -23,6 +23,7 @@ struct Config {
     std::wstring microphone = L"default";
     std::wstring clipFolder;    // empty = Videos\Clipper; relative = beside the exe
     double storageLimitGB = 0;  // 0 = never delete anything
+    double exportLimitMB = 19;  // millions of bytes, for the small export
     bool saveSound = true;
     std::vector<AppRule> apps;
 

@@ -24,6 +24,8 @@ public:
 
     double duration() const { return info_.duration(); }
     double frameTime() const { return info_.frameTime(); }
+    int frameRate() const { return frameRate_; }
+    int64_t videoRate(double from, double to) const { return info_.videoRate(from, to); }
     const std::vector<double>& keyframes() const { return keyframes_; }
     std::deque<Track>& tracks() { return tracks_; }
 
@@ -66,6 +68,7 @@ private:
     std::function<void()> wake_;
     MediaFile info_;
     std::vector<double> keyframes_;
+    int frameRate_ = 60;
     std::deque<Track> tracks_;
     std::atomic<float> gain_{1};
     SIZE size_{};

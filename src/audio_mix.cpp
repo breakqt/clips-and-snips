@@ -35,7 +35,7 @@ static void addTrack(const MixInput& t, int64_t start, std::vector<float> (&sum)
     receive();
 }
 
-MixedAudio mixAudio(const std::vector<MixInput>& in) {
+MixedAudio mixAudio(const std::vector<MixInput>& in, int64_t bitrate) {
     MixedAudio out;
     int64_t start = INT64_MAX, end = INT64_MIN;
     const AVCodecContext* best = nullptr;
@@ -54,7 +54,7 @@ MixedAudio mixAudio(const std::vector<MixInput>& in) {
     enc->sample_rate = best->sample_rate;
     enc->sample_fmt = best->sample_fmt;
     enc->time_base = best->time_base;
-    enc->bit_rate = best->bit_rate;
+    enc->bit_rate = bitrate ? bitrate : best->bit_rate;
     enc->flags = best->flags;
     ffcheck(av_channel_layout_copy(&enc->ch_layout, &best->ch_layout), "AAC layout");
     ffcheck(avcodec_open2(enc, best->codec, nullptr), "open AAC");

@@ -7,6 +7,7 @@ extern "C" {
 #include <libavutil/hwcontext.h>
 #include <libavutil/hwcontext_d3d11va.h>
 #include <libavutil/opt.h>
+#include <libswscale/swscale.h>
 }
 #pragma warning(pop)
 #include <memory>
@@ -28,5 +29,6 @@ struct FfFree {
     void operator()(AVPacket* p) const { av_packet_free(&p); }
     void operator()(AVCodecParameters* p) const { avcodec_parameters_free(&p); }
     void operator()(AVBufferRef* p) const { av_buffer_unref(&p); }
+    void operator()(SwsContext* p) const { sws_free_context(&p); }
 };
 template <class T> using FfPtr = std::unique_ptr<T, FfFree>;

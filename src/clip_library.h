@@ -28,7 +28,8 @@ public:
     explicit ClipLibrary(std::filesystem::path root);
     const std::filesystem::path& root() const { return root_; }
     // Unused name for an export, in a folder of its own. Exports are never in the index.
-    static std::filesystem::path exportPath(const std::filesystem::path& root, const std::filesystem::path& clip);
+    static std::filesystem::path exportPath(const std::filesystem::path& root, const std::filesystem::path& clip,
+                                            const std::wstring& suffix = L"trim");
 
     bool damaged() const { return damaged_; }  // the old index was unreadable and set aside
     const std::vector<Clip>& clips() const { return clips_; }
