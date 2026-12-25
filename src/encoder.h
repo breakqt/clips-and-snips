@@ -1,0 +1,51 @@
+#pragma once
+#include "common.h"
+#include "converter.h"
+#include "ff.h"
+#include <functional>
+#include <vector>
+
+struct EncoderConfig {
+    int width = 0, height = 0, fps = 60;
+    int64_t bitrate = 0;  // 0 = pick from size and fps
+    std::string force;    // e.g. "libx264"; empty = auto-detect
+};
+
+class Encoder {
+public:
+    using Sink = std::function<void(AVPacket*)>;
+    using Log = std::function<void(const std::string&)>;
+
+    // Test-encodes each candidate on this PC and returns the first that works.
+    static std::unique_ptr<Encoder> open(ID3D11Device* dev, const EncoderConfig& cfg, const Log& log);
+
+    // fresh = convert the newest picture; otherwise repeat the previous one.
+    void encode(Converter& conv, bool fresh, int64_t pts, const Sink& sink);
+    void flush(const Sink& sink);
+
+    const AVCodecContext* codec() const { return ctx_.get(); }
+    int width() const { return ctx_->width; }
+    int height() const { return ctx_->height; }
+    const std::string& description() const { return desc_; }
+
+private:
+    struct Candidate {
+        std::string codec;
+        bool gpuFrames;  // false = go through system memory (x264, or a different GPU)
+    };
+    static std::vector<Candidate> candidates(ID3D11Device* dev, const EncoderConfig& cfg);
+    Encoder(ID3D11Device* dev, const EncoderConfig& cfg, const Candidate& c);
+    FfPtr<AVFrame> newFrame(Converter* conv);
+    void send(AVFrame* f, const Sink& sink);
+    void probe();
+
+    com_ptr<ID3D11Device> dev_;
+    com_ptr<ID3D11DeviceContext> d3dCtx_;
+    com_ptr<ID3D11Texture2D> nv12_, staging_;  // system-memory path only
+    FfPtr<AVBufferRef> d3dDevice_, hwDevice_, hwFrames_;
+    FfPtr<AVCodecContext> ctx_;
+    FfPtr<AVFrame> last_;
+    FfPtr<AVPacket> pkt_;
+    bool gpuFrames_;
+    std::string desc_;
+};

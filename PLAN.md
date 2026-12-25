@@ -1,0 +1,107 @@
+# Portable Windows game clipper: plan
+
+## Context
+You want a small, local-only replay clipper: a RAM-only buffer, a save hotkey, separate game and mic tracks, per-game folders, quick trimming, and an export under 19 MB with readable text. It must run on any PC, whatever the GPU vendor, monitor or drive letter. The project folder is empty, so this is a fresh build.
+
+**Status:** M0 was skipped by choice; its capture and overhead checks still need doing with the M1 build. Until then, exclusive-fullscreen capture is unproven here.
+
+## Decision: native WGC + hardware encoding, not libobs
+
+| | libobs | Native WGC + FFmpeg libraries |
+|---|---|---|
+| Capture | Injects a hook into the game. Best coverage, including exclusive fullscreen | Windows' own capture APIs, no injection. WGC for windowed/borderless, Desktop Duplication for exclusive fullscreen |
+| Anti-cheat | Depends on the hook being accepted by each anti-cheat | Nothing touches the game process |
+| Footprint | OBS runtime, plugins, data files and hook helpers to ship | One exe plus FFmpeg DLLs |
+| Replay buffer, A/V sync, encoders | Already solved | Buffer and sync are ours to write; FFmpeg covers the encoders |
+
+libobs would get to a working recorder faster. Native wins on "no bloat" and anti-cheat exposure. The price is that we own A/V sync and the capture edge cases.
+
+### Exclusive fullscreen: two capture backends, no injection
+- **WGC** captures the game window when it is windowed or borderless.
+- **DXGI Desktop Duplication (DDA)** captures the game's monitor when the game is in exclusive fullscreen, where WGC gives a frozen or black picture. It is also the default on Windows 10, where the yellow WGC border can't reliably be removed.
+- **Switch rule:** use DDA only while the game is foreground and its window exactly fills its monitor with no other app's window on top. Otherwise return to WGC, or hold the last frame if the game is minimized, so the desktop never gets recorded. Notifications and overlays drawn over the game can still appear.
+- **Never run both at once on one monitor.** Another project found WGC repeatedly kills the DDA session. Both feed the same encoder, so the buffer continues across a switch.
+- **Multi-monitor:** duplicate only the game's monitor, on the GPU that drives it.
+- **Mode changes:** `ACCESS_LOST` is expected; release, back off briefly, recreate. If it keeps repeating, stop retrying and tell the user, so a frozen clip is never saved silently.
+- **DDA gaps:** rotated monitors, NVIDIA Mosaic/Surround, and some two-GPU laptops. Those need borderless mode.
+- **Fallback for the whole decision:** if M0 fails on capture or overhead, switch to libobs before any real code exists.
+
+## Stack
+- **C++20 / C++/WinRT, MSVC + CMake.** Direct access to the D3D11, WGC and WASAPI APIs, no runtime to ship. MSVC 14.52, CMake and Windows SDK 26100 are already on this PC; the .NET SDK and Rust are not.
+- **FFmpeg shared libraries (GPL build), pinned and shipped in the app folder.** They provide NVENC/AMF/QSV, x264, muxing and preview decoding. The app never uses a system FFmpeg.
+- **Dear ImGui on D3D11** for the clip browser and settings. No Electron or WebView.
+- **One exe, two modes.** The tray recorder stays small. The browser/exporter runs as a separate process, so closing it frees its memory and an export crash can't kill the buffer.
+
+GPL is fine for personal use. If you later distribute it, the whole app must be GPL-compatible, or we drop x264.
+
+## How each requirement works
+- **Low overhead:** frames stay on the GPU from capture through NV12 conversion to the encoder. Capture is capped at 60 fps by default, so a 240 Hz monitor doesn't mean 240 encodes. Windows 11 24H2+ can cap this in the API (`MinUpdateInterval`); older builds drop the extra frames.
+- **Encoder detection:** test-encode a few frames on the GPU that owns the game's monitor instead of trusting the GPU name. Order: that GPU's hardware encoder, another GPU's, then x264 at 1080p60 maximum. H.264 by default; HEVC when the width exceeds 4096, for super-ultrawides.
+- **RAM buffer:** holds encoded packets, not raw frames, in a fixed-size block locked in memory so Windows can't page it to the SSD. Rough video size for 60 s:
+
+  | Capture | Bitrate | RAM |
+  |---|---|---|
+  | 1080p60 | 30 Mbps | ~225 MB |
+  | 1440p60 | 50 Mbps | ~375 MB |
+  | 4K60 | 80 Mbps | ~600 MB |
+
+- **Audio:** two AAC tracks. Game track defaults to all system audio, which **includes Discord voices**. A "game only" switch uses Windows per-process capture where available.
+- **Game detection:** foreground window, local Steam/Epic/GOG/Xbox install data, and Windows' own list of known games. It reads only the process path, never game memory. The buffer runs only while a game is detected, with a manual "capture this window" override.
+- **Wrong guesses:** the tray menu offers "Rename / reassign" and "Ignore this app". Choices are remembered per exe, with an option to move existing clips.
+- **Portable:** `config.json` sits beside the exe. The clip folder defaults to the Windows Videos folder; if a chosen drive is missing, it falls back there and tells you.
+- **Private:** no networking code, accounts, telemetry or update checks.
+
+## Export tradeoffs
+**Lossless trim** copies the video untouched. It can only start on a keyframe, so there is one every second and the start point snaps up to 1 s early. Many players and chat apps play only the first audio track, so it mixes the unmuted tracks into one by default, with a "keep separate" option.
+
+**Under 19 MB** (19,000,000 bytes, configurable) uses two-pass x264 at low priority. It checks the final size and retries if it's over. Clip length decides the quality:
+
+| Length | Approx. video bitrate | Starting preset |
+|---|---|---|
+| 15 s | 9.5 Mbps | 1080p60 |
+| 30 s | 4.7 Mbps | 1080p30 |
+| 60 s | 2.3 Mbps | 720p30 |
+
+It drops frame rate before resolution, because resolution is what keeps text legible. A 60 s fast-motion clip will still look soft, so the UI shows the expected result as you trim. A "crop to region" option and AV1 (sharper at this size, but less compatible) can follow if needed.
+
+## Milestones
+Each is one session, one commit, and one test you can do yourself.
+
+- [ ] **M0: Capture and overhead test, no app code.** Use the FFmpeg 9.1 already installed: `gfxcapture` is WGC, `ddagrab` is DDA.
+  - *Capture:* record 5 minutes with `ddagrab` of one DX11 and one OpenGL game (osu! stable or Minecraft Java if you have them) in exclusive fullscreen, with the second monitor active. Pass: moving picture, correct monitor, no black or frozen stretches, no `ACCESS_LOST` loop.
+  - *Reading a failure:* start capture once the game is already fullscreen. If FFmpeg stops only on alt-tab, that may be FFmpeg not recreating the session, so restart it and retest. Repeated loss during steady gameplay is a real fail and means libobs.
+  - *Overhead:* same game scene with no capture, `gfxcapture` (borderless) and `ddagrab` (exclusive), output discarded. Pass: average fps drops 3% or less, 1% lows drop 5% or less, no visible stutter or VRR flicker.
+  - You supply the games and the frame-time numbers.
+- [x] **M1: Capture core.** Console build with both backends and automatic switching: pick a window, detect the encoder, record to MP4.
+  *Pass:* native resolution, steady 60 fps, each encoder on this PC plus x264 can be forced, and one recording survives borderless to exclusive to alt-tab and back without showing the desktop.
+  *Tested 2026-12-25 (RX 9070 XT, Windows 11 26H2):* h264_amf, hevc_amf and libx264 at 60 fps; DX11 and OpenGL test windows through windowed, fullscreen, minimized and back with no desktop frames. WGC alone also captured those windows, so they do not prove true exclusive fullscreen: that is still M0, with a real game. NVENC, QSV, two-GPU and Windows 10 paths are untested.
+- [ ] **M2: RAM buffer + hotkey.** Rolling 60 s, configurable hotkey, video only.
+  *Pass:* no clip data written until the hotkey; 30 minutes running with flat memory; the saved clip is the last 60 s.
+- [ ] **M3: Two audio tracks.** System or game-only, plus mic, with clock-drift correction.
+  - *Hot-swap:* `IMMNotificationClient` detects default-device changes and unplugs. Only the affected audio input is reopened, on the new default device; the gap is filled with silence and resampled to the same format. The video, the other track and the rolling buffer never restart. A mic you picked by name stays silent until it returns, rather than switching to another mic.
+
+  *Pass:* tracks are isolated, sync is within 40 ms after an hour of buffering, and one saved clip spans a headset unplug and a default-device switch with full length and sync intact.
+- [ ] **M4: Tray + game detection + storage cap.** Per-game folders, reassign, ignore, settings, save confirmation sound.
+  - *Storage cap:* configurable GB limit. After each save, the oldest unstarred clips are deleted until the total fits. The tray gets "Star last clip"; stars live in the app's clip index.
+  - *Safety:* off until you set a limit, because deletion is permanent (the Recycle Bin wouldn't free the space). It only touches clips the app recorded, never exports or other files, and never the clip just saved. If starred clips alone exceed the cap, it warns instead of deleting.
+
+  *Pass:* three games from different launchers sort correctly; a browser and a video player don't trigger it; with a small test cap, only the oldest unstarred clips are removed.
+- [ ] **M5: Clip browser + lossless trim.** Thumbnails, star toggle, preview with per-track mute, I/O trim keys, export. When an export finishes: **Copy file** (pastes straight into a chat app) and **Open folder** (with the file selected).
+  *Pass:* the trimmed video stream is copied, not re-encoded, mutes apply in both preview and export, and both buttons work.
+- [ ] **M6: 19 MB export.** Same Copy file / Open folder buttons when it finishes.
+  *Pass:* 15, 30 and 60 s clips all land under the cap, and you judge HUD text readable at each length.
+- [ ] **M7: Hardening + portable zip.** HDR-to-SDR, resolution changes, alt-tab, sleep/wake, laptops with two GPUs, Windows 10, trimmed FFmpeg DLLs, and drawing the Windows mouse pointer in DDA recordings.
+  *Pass:* runs from a different folder and drive on a second PC with nothing installed.
+
+Files for M1: `CMakeLists.txt`, `src/main.cpp`, `src/capture_wgc.*`, `src/capture_dda.*`, `src/capture_switch.*`, `src/converter.*`, `src/encoder.*`, `src/muxer.*`. Later milestones add `ring_buffer`, `audio_wasapi`, `game_detect`, `tray`, `browser_ui` and `exporter`.
+
+## Verification
+- **Files:** `ffprobe` checks codec, resolution, frame timing, track count and size.
+- **Buffer:** a unit test covers eviction and keyframe-aligned starts; Resource Monitor confirms no clip data is written before the hotkey.
+- **Sync:** record a flash-and-beep test clip and measure the offset.
+- **Overhead:** repeat the M0 comparison after M3 and M7.
+- **Not testable on this PC alone:** GPU vendors it doesn't have. Those stay marked "untested" until tried on other machines.
+
+## Known limits
+- Exclusive fullscreen on a setup listed under "DDA gaps" needs borderless mode.
+- Zero overhead isn't possible. The goal is a cost you can't notice, measured rather than assumed.

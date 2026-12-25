@@ -1,0 +1,45 @@
+#pragma once
+#include "capture_dda.h"
+#include "capture_wgc.h"
+#include "converter.h"
+#include <deque>
+#include <functional>
+
+enum class CaptureMode { Auto, Wgc, Dda };
+
+// Picks WGC or DDA for one game window. The two never run at the same time:
+// a live WGC session makes Windows revoke the duplication over and over.
+class CaptureSwitch {
+public:
+    using Log = std::function<void(const std::string&)>;
+    CaptureSwitch(ID3D11Device* dev, HWND hwnd, CaptureMode mode, Log log);
+
+    // Feeds the newest picture into conv. False means "repeat the last one".
+    bool tick(Converter& conv);
+    bool ended() const { return ended_; }
+    bool minimized() const { return IsIconic(hwnd_) != FALSE; }
+    int switches() const { return switches_; }
+    int ddaLosses() const { return totalLosses_; }
+
+private:
+    bool screenIsOnlyGame();
+    bool followWindow(double now);
+    bool tickDda(Converter& conv, double now);
+    bool tickWgc(Converter& conv, double now);
+    void onDdaLoss(double now);
+    void setActive(const char* name);
+
+    WgcCapture wgc_;
+    DdaCapture dda_;
+    HWND hwnd_;
+    DWORD pid_ = 0;
+    CaptureMode mode_;
+    Log log_;
+    HMONITOR ddaMon_ = nullptr;
+    std::deque<double> losses_;
+    std::string active_, blocker_, loggedBlocker_;
+    double fillsSince_ = 0, goneSince_ = 0, nextFind_ = 0;
+    double ddaRetryAt_ = 0, ddaBannedUntil_ = 0, wgcRetryAt_ = 0, blockedSince_ = 0;
+    int switches_ = 0, totalLosses_ = 0;
+    bool ended_ = false;
+};
