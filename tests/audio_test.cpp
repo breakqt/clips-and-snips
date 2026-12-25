@@ -1,9 +1,12 @@
 // Unit tests for audio timing and the fullscreen gate. No devices needed.
 #include "../src/audio_timeline.h"
 #include "../src/fullscreen_gate.h"
+#include "../src/mic_balance.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 static int g_failed = 0;
@@ -127,7 +130,38 @@ static void gate() {
     CHECK(!g.update(true, 162) && g.update(true, 162.26));
 }
 
+// Loudest left and right output over `seconds` of tone, skipping the first 50 ms.
+static std::pair<float, float> balanced(MicBalance& m, float left, float right, double seconds) {
+    float pl = 0, pr = 0;
+    for (int i = 0; i < int(seconds * 48000); ++i) {
+        const float s = float(std::sin(i * 0.05));
+        float l = left * s, r = right * s;
+        m.process(l, r);
+        if (i > 2400) pl = std::max(pl, std::abs(l)), pr = std::max(pr, std::abs(r));
+    }
+    return {pl, pr};
+}
+
+static void oneSidedMic() {
+    const auto near = [](float a, float b) { return std::abs(a - b) < 0.01f * b; };
+    MicBalance m;
+    auto [l, r] = balanced(m, 0.1f, 0.00003f, 1);  // left only, like many interfaces
+    CHECK(near(l, 0.1f) && near(r, 0.1f));
+    std::tie(l, r) = balanced(m, 0.0002f, 0.00003f, 2);  // a pause keeps the choice
+    CHECK(near(l, 0.0002f) && near(r, 0.0002f));
+    m.reset();
+    std::tie(l, r) = balanced(m, 0, 0.1f, 1);  // right only
+    CHECK(near(l, 0.1f) && near(r, 0.1f));
+    std::tie(l, r) = balanced(m, 0.1f, 0.05f, 2);  // the other side comes alive
+    std::tie(l, r) = balanced(m, 0.1f, 0.05f, 1);
+    CHECK(near(l, 0.1f) && near(r, 0.05f));
+    m.reset();
+    std::tie(l, r) = balanced(m, 0.1f, 0.02f, 1);  // real stereo, off centre
+    CHECK(near(l, 0.1f) && near(r, 0.02f));
+}
+
 int main() {
+    oneSidedMic();
     hourOfDrift({48000, 2, 3}, 300);
     hourOfDrift({44100, 1, 0}, -150);
     swap();

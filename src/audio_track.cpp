@@ -179,6 +179,7 @@ void AudioTrack::openInput(double now) {
             name = winrt::to_string(d.name);
         }
         timeline_.restart();
+        balance_.reset();
         live_ = true;
         ++opens_;
         lastProblem_.clear();
@@ -196,14 +197,17 @@ void AudioTrack::openInput(double now) {
 }
 
 void AudioTrack::addSamples(const float* s, int frames) {
+    const bool mic = src_.kind == AudioSource::DefaultMic || src_.kind == AudioSource::NamedMic;
     while (frames > 0) {
         if (filled_ == 0) ffcheck(av_frame_make_writable(frame_.get()), "AAC frame");
         const int n = std::min(frames, frame_->nb_samples - filled_);
         auto* l = reinterpret_cast<float*>(frame_->data[0]) + filled_;
         auto* r = reinterpret_cast<float*>(frame_->data[1]) + filled_;
         for (int i = 0; i < n; ++i) {
-            l[i] = std::clamp(s[2 * i], -1.f, 1.f);
-            r[i] = std::clamp(s[2 * i + 1], -1.f, 1.f);
+            float a = s[2 * i], b = s[2 * i + 1];
+            if (mic) balance_.process(a, b);
+            l[i] = std::clamp(a, -1.f, 1.f);
+            r[i] = std::clamp(b, -1.f, 1.f);
         }
         s += 2 * n;
         frames -= n;

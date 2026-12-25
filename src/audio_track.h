@@ -1,6 +1,7 @@
 #pragma once
 #include "audio_wasapi.h"
 #include "ff.h"
+#include "mic_balance.h"
 #include "ring_buffer.h"
 #include <optional>
 #include <thread>
@@ -49,6 +50,7 @@ private:
     Sink sink_;
     std::optional<RingBuffer> ring_;
     AudioTimeline timeline_;
+    MicBalance balance_;  // microphones only
 
     FfPtr<AVCodecContext> enc_;
     FfPtr<AVFrame> frame_;
