@@ -100,7 +100,7 @@ void ClipSaver::save(const std::filesystem::path& file, int64_t first) {
         if (tracks.size() > 1) {
             try {
                 mix = mixAudio(tracks);
-                addTrack(mix.codec.get(), mix.packets, "Game + microphone");
+                addTrack(mix.codec.get(), mix.packets, kMixTitle);
             } catch (const std::exception& e) {
                 log_(std::string("WARNING: this clip has only separate audio tracks: ") + e.what());
             }

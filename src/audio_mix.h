@@ -1,6 +1,16 @@
 #pragma once
 #include "ff.h"
+#include <cmath>
 #include <vector>
+
+// Title of the ready-made mix that starts a clip with several tracks.
+inline constexpr char kMixTitle[] = "Game + microphone";
+
+// Untouched up to 0.8, then bends towards 1 instead of clipping.
+inline float soften(float x) {
+    const float a = std::abs(x);
+    return a <= 0.8f ? x : std::copysign(0.8f + 0.2f * std::tanh((a - 0.8f) / 0.2f), x);
+}
 
 struct MixInput {
     const AVCodecContext* codec;

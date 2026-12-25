@@ -47,10 +47,39 @@ fs::path ClipLibrary::newClipPath(const fs::path& root, const std::wstring& game
     return unused(root / name, name + when);
 }
 
-ClipLibrary::ClipLibrary(fs::path root) : root_(std::move(root)) {
+fs::path ClipLibrary::exportPath(const fs::path& root, const fs::path& clip) {
+    fs::create_directories(root / L"Exports");
+    return unused(root / L"Exports", clip.stem().native() + L" trim");
+}
+
+namespace {
+// Held while the index is read or changed. Nests within a thread.
+class IndexLock {
+public:
+    IndexLock() : h_(CreateMutexW(nullptr, FALSE, L"Local\\ClipperIndex")) {
+        const DWORD r = h_ ? WaitForSingleObject(h_.get(), 5000) : WAIT_FAILED;
+        if (r != WAIT_OBJECT_0 && r != WAIT_ABANDONED) throw std::runtime_error("the clip index is busy");
+    }
+    ~IndexLock() { ReleaseMutex(h_.get()); }
+    IndexLock(const IndexLock&) = delete;
+    IndexLock& operator=(const IndexLock&) = delete;
+
+private:
+    winrt::handle h_;
+};
+}  // namespace
+
+ClipLibrary::ClipLibrary(fs::path root) : root_(std::move(root)) { refresh(); }
+
+void ClipLibrary::refresh() {
+    const IndexLock lock;
     const fs::path index = root_ / L"clips.json";
-    if (!fs::exists(index)) return;
+    if (!fs::exists(index)) {
+        clips_.clear();
+        return;
+    }
     const std::string text = readFile(index);  // a read error must not look like an empty library
+    clips_.clear();
     try {
         for (const auto& v : JsonObject::Parse(winrt::to_hstring(text)).GetNamedArray(L"clips")) {
             const JsonObject o = v.GetObject();
@@ -97,6 +126,8 @@ bool ClipLibrary::ours(const Clip& c) const {
 }
 
 void ClipLibrary::add(const fs::path& file, const std::wstring& game, const std::wstring& exe) {
+    const IndexLock lock;
+    refresh();
     // Entries whose file was deleted or renamed in Explorer end here. A file
     // that merely changed keeps its entry, and with it its star.
     std::erase_if(clips_, [&](const Clip& c) {
@@ -116,6 +147,8 @@ std::optional<Clip> ClipLibrary::last() const {
 }
 
 void ClipLibrary::setStarred(const std::wstring& file, bool starred) {
+    const IndexLock lock;
+    refresh();
     for (auto& c : clips_)
         if (c.file == file) c.starred = starred;
     save();
@@ -141,6 +174,8 @@ ClipLibrary::Usage ClipLibrary::usage() const {
 ClipLibrary::Pruned ClipLibrary::prune(int64_t limit, const std::wstring& keep, bool dryRun) {
     Pruned out;
     if (limit <= 0) return out;
+    const IndexLock lock;
+    refresh();
     const Usage u = usage();
     if (u.starred > limit) {
         out.starsOverLimit = true;
@@ -176,6 +211,8 @@ size_t ClipLibrary::countElsewhere(const std::wstring& exe, const std::wstring& 
 
 ClipLibrary::Moved ClipLibrary::moveTo(const std::wstring& exe, const std::wstring& game) {
     Moved out;
+    const IndexLock lock;
+    refresh();
     const std::wstring name = folderName(game);
     fs::create_directories(root_ / name);
     for (auto& c : clips_) {

@@ -1,4 +1,5 @@
 // The app: a tray icon that buffers whichever game is in front.
+#include "browser_ui.h"
 #include "chime.h"
 #include "clip_library.h"
 #include "config.h"
@@ -604,6 +605,11 @@ private:
             AppendMenuW(m, MF_POPUP, UINT_PTR(child), text.c_str());
         };
         const HMENU menu = CreatePopupMenu();
+        try {
+            if (library_) library_->refresh();  // the clip browser may have changed stars
+        } catch (const std::exception& e) {
+            log(std::string("clip index not refreshed: ") + e.what());
+        }
         const auto last = library_ ? library_->last() : std::nullopt;
 
         std::wstring head = status();
@@ -621,6 +627,13 @@ private:
                 }
             }, last->starred);
         else add(menu, L"Star last clip", nullptr);
+        add(menu, L"Browse clips\x2026", [this] {
+            // A process of its own: its memory goes when it closes, and it can't take the buffer down.
+            wchar_t exe[MAX_PATH * 4];
+            exe[GetModuleFileNameW(nullptr, exe, DWORD(std::size(exe)))] = 0;
+            if (INT_PTR(ShellExecuteW(nullptr, L"open", exe, L"--browse", dir_.c_str(), SW_SHOWNORMAL)) <= 32)
+                notify(L"The clip browser didn't start.");
+        });
         add(menu, L"Open clip folder", library_ ? std::function<void()>([this] {
             ShellExecuteW(nullptr, L"open", library_->root().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         }) : nullptr);
@@ -793,8 +806,10 @@ private:
     bool toldFallback_ = false;
 };
 
-int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
+int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    if (__argc > 1 && std::wstring_view(__wargv[1]) == L"--browse")
+        return runBrowser(inst, show, __argc > 2 ? __wargv[2] : L"");
     const winrt::handle once(CreateMutexW(nullptr, TRUE, L"Local\\ClipperTrayRunning"));
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
         MessageBoxW(nullptr, L"Clipper is already running. Look for its dot in the tray, next to the clock.", L"Clipper", MB_ICONINFORMATION);

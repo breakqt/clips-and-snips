@@ -15,6 +15,8 @@ struct Clip {
 // The clips this app recorded, kept in clips.json inside the clip folder.
 // Only files listed here, still at the size they were saved with, are ever
 // deleted; anything else in the folder is somebody else's.
+// The tray and the clip browser both change the index, so every change starts
+// from what is on disk, under a lock shared by the two.
 class ClipLibrary {
 public:
     static std::filesystem::path defaultFolder();  // Videos\Clipper
@@ -25,7 +27,12 @@ public:
 
     explicit ClipLibrary(std::filesystem::path root);
     const std::filesystem::path& root() const { return root_; }
+    // Unused name for an export, in a folder of its own. Exports are never in the index.
+    static std::filesystem::path exportPath(const std::filesystem::path& root, const std::filesystem::path& clip);
+
     bool damaged() const { return damaged_; }  // the old index was unreadable and set aside
+    const std::vector<Clip>& clips() const { return clips_; }
+    void refresh();  // picks up what the other process changed
 
     void add(const std::filesystem::path& file, const std::wstring& game, const std::wstring& exe);
     std::optional<Clip> last() const;  // newest one still there

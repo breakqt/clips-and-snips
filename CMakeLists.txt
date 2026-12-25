@@ -12,6 +12,12 @@ if(NOT EXISTS "${FFMPEG_DIR}/include/libavcodec/avcodec.h")
   message(FATAL_ERROR "FFmpeg dev build not found in ${FFMPEG_DIR}")
 endif()
 
+set(IMGUI_DIR "${CMAKE_SOURCE_DIR}/third_party/imgui" CACHE PATH "Dear ImGui v1.93.1 source")
+if(NOT EXISTS "${IMGUI_DIR}/imgui.h")
+  message(FATAL_ERROR "Dear ImGui not found in ${IMGUI_DIR}. Get it with: "
+    "git clone --depth 1 --branch v1.93.1 https://github.com/ocornut/imgui.git third_party/imgui")
+endif()
+
 add_library(core STATIC
   src/session.cpp
   src/window_info.cpp
@@ -31,7 +37,9 @@ add_library(core STATIC
   src/audio_timeline.cpp
   src/audio_wasapi.cpp
   src/audio_track.cpp
-  src/audio_mix.cpp)
+  src/audio_mix.cpp
+  src/media_file.cpp
+  src/exporter.cpp)
 target_compile_definitions(core PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
 target_compile_options(core PUBLIC $<$<COMPILE_LANGUAGE:CXX>:/W4 /utf-8 /permissive- /EHsc>)
 target_include_directories(core SYSTEM PUBLIC "${FFMPEG_DIR}/include")
@@ -40,8 +48,17 @@ target_link_libraries(core PUBLIC avcodec avformat avutil swresample d3d11 dxgi 
   user32 advapi32 version mmdevapi avrt)
 
 # The app: lives in the tray, no console.
-add_executable(clipper WIN32 src/tray.cpp src/chime.cpp src/clipper.rc)
-target_link_libraries(clipper PRIVATE core gdi32 comctl32 winmm)
+# With --browse it is the clip browser instead, as a separate process.
+add_library(imgui STATIC
+  "${IMGUI_DIR}/imgui.cpp" "${IMGUI_DIR}/imgui_draw.cpp" "${IMGUI_DIR}/imgui_tables.cpp" "${IMGUI_DIR}/imgui_widgets.cpp"
+  "${IMGUI_DIR}/backends/imgui_impl_dx11.cpp" "${IMGUI_DIR}/backends/imgui_impl_win32.cpp")
+target_compile_definitions(imgui PUBLIC UNICODE _UNICODE IMGUI_DISABLE_OBSOLETE_FUNCTIONS IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
+target_include_directories(imgui SYSTEM PUBLIC "${IMGUI_DIR}")
+
+add_executable(clipper WIN32 src/tray.cpp src/chime.cpp src/browser_ui.cpp src/player.cpp src/thumbnails.cpp src/clipper.rc)
+target_link_libraries(clipper PRIVATE core imgui gdi32 comctl32 winmm d3dcompiler delayimp)
+# Only the browser compiles shaders; the recorder shouldn't carry the compiler.
+target_link_options(clipper PRIVATE /DELAYLOAD:d3dcompiler_47.dll)
 
 # The same recorder on a command line, for tests and diagnosis.
 add_executable(clipper-cli src/main.cpp)
@@ -90,3 +107,8 @@ add_test(NAME library COMMAND library_test)
 add_executable(mix_test tests/mix_test.cpp)
 target_link_libraries(mix_test PRIVATE core)
 add_test(NAME mix COMMAND mix_test)
+add_executable(export_test tests/export_test.cpp)
+target_link_libraries(export_test PRIVATE core)
+add_test(NAME export COMMAND export_test)
+add_executable(player_test EXCLUDE_FROM_ALL tests/player_test.cpp src/player.cpp)
+target_link_libraries(player_test PRIVATE core)

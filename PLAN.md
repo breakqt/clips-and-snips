@@ -96,12 +96,13 @@ Each is one session, one commit, and one test you can do yourself.
 - [ ] **M5: Clip browser + lossless trim.** Thumbnails, star toggle, preview with per-track mute, I/O trim keys, export. When an export finishes: **Copy file** (pastes straight into a chat app) and **Open folder** (with the file selected).
   Clips from 2026-12-25 on have the mix as audio track 1: preview and export must use the separate tracks after it, not all three.
   *Pass:* the trimmed video stream is copied, not re-encoded, mutes apply in both preview and export, and both buttons work.
+  *Built 2026-12-25, waiting for your test:* tray menu, "Browse clips", which runs `clipper.exe --browse` as its own process. Exports go to `Exports` in the clip folder and are never in the index, so the storage cap can't delete them. "Keep separate" puts the mix first and the single tracks after it. The tray and the browser share `clips.json` under a lock, so neither undoes the other's stars. Tests cover bit-identical video, the mutes and timing of exported sound, and the player without a window (seeks within 0.3 s, picture within 16 ms of the clock). Not tested: the editor on screen, mutes by ear, Copy file, Open folder, software-only decoding and other screen scalings.
 - [ ] **M6: 19 MB export.** Same Copy file / Open folder buttons when it finishes.
   *Pass:* 15, 30 and 60 s clips all land under the cap, and you judge HUD text readable at each length.
 - [ ] **M7: Hardening + portable zip.** HDR-to-SDR, resolution changes, alt-tab, sleep/wake, laptops with two GPUs, Windows 10, trimmed FFmpeg DLLs, and drawing the Windows mouse pointer in DDA recordings.
   *Pass:* runs from a different folder and drive on a second PC with nothing installed.
 
-Files for M1: `CMakeLists.txt`, `src/main.cpp`, `src/capture_wgc.*`, `src/capture_dda.*`, `src/capture_switch.*`, `src/converter.*`, `src/encoder.*`, `src/muxer.*`. M3 added `src/audio_*`. M4 added `src/tray.cpp`, `game_detect`, `clip_library`, `config`, `chime` and `session` (the recording loop, out of `main.cpp`). Later milestones add `browser_ui` and `exporter`.
+Files for M1: `CMakeLists.txt`, `src/main.cpp`, `src/capture_wgc.*`, `src/capture_dda.*`, `src/capture_switch.*`, `src/converter.*`, `src/encoder.*`, `src/muxer.*`. M3 added `src/audio_*`. M4 added `src/tray.cpp`, `game_detect`, `clip_library`, `config`, `chime` and `session` (the recording loop, out of `main.cpp`). M5 added `browser_ui`, `player`, `thumbnails`, `media_file` and `exporter`, and Dear ImGui 1.93.1 in `third_party/imgui`.
 
 ## Verification
 - **Files:** `ffprobe` checks codec, resolution, frame timing, track count and size.

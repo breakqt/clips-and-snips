@@ -1,12 +1,5 @@
 #include "audio_mix.h"
 #include <algorithm>
-#include <cmath>
-
-// Untouched up to 0.8, then bends towards 1 instead of clipping.
-static float soften(float x) {
-    const float a = std::abs(x);
-    return a <= 0.8f ? x : std::copysign(0.8f + 0.2f * std::tanh((a - 0.8f) / 0.2f), x);
-}
 
 static void addTrack(const MixInput& t, int64_t start, std::vector<float> (&sum)[2]) {
     const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_AAC);

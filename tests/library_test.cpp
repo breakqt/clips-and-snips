@@ -4,6 +4,7 @@
 #include "../src/config.h"
 #include "../src/game_detect.h"
 #include "../src/text.h"
+#include <algorithm>
 #include <cstdio>
 
 namespace fs = std::filesystem;
@@ -142,6 +143,17 @@ static void library(const fs::path& root) {
     CHECK(lib.moveTo(L"C:\\old.exe", L"New").moved == 1);
     CHECK(lib.last()->file == L"New\\New 2026 (2).mp4" && lib.last()->game == L"New");
     CHECK(!fs::exists(root / L"Old") && fs::exists(root / lib.last()->file));
+
+    // The clip browser stars a clip while the tray has the index open.
+    ClipLibrary other(root);
+    put(root / L"New" / L"New 2027.mp4", 10);
+    other.setStarred(lib.last()->file, true);
+    lib.add(root / L"New" / L"New 2027.mp4", L"New", L"C:\\old.exe");
+    CHECK(std::count_if(lib.clips().begin(), lib.clips().end(), [](const Clip& c) { return c.starred && c.file == L"New\\New 2026 (2).mp4"; }) == 1);
+    CHECK(lib.prune(1, L"").starsOverLimit);
+    other.refresh();
+    CHECK(other.last()->file == L"New\\New 2027.mp4");
+    CHECK(ClipLibrary::exportPath(root, L"New\\New 2027.mp4") == root / L"Exports" / L"New 2027 trim.mp4");
 
     // An index that points outside the folder must not delete anything there.
     put(root / L"precious.mp4", 10);
