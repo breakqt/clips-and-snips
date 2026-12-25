@@ -475,7 +475,8 @@ void Player::audioLoop() {
                 for (int64_t i = written; i < end; ++i)
                     for (int c = 0; c < 2; ++c) d[(i - written) * 2 + c] += float(t.pcm[size_t(i) * 2 + c]) / 32768.f;
             }
-            for (size_t i = 0; i < size_t(n) * 2; ++i) d[i] = soften(d[i]);
+            const float gain = gain_;
+            for (size_t i = 0; i < size_t(n) * 2; ++i) d[i] = soften(d[i]) * gain;
             check(out->render->ReleaseBuffer(n, 0), "audio buffer");
             written += n;
         };

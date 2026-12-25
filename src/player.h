@@ -27,6 +27,9 @@ public:
     const std::vector<double>& keyframes() const { return keyframes_; }
     std::deque<Track>& tracks() { return tracks_; }
 
+    // Playback only, 0 to 1. The meters and exports ignore it.
+    void setVolume(float v) { gain_ = v * v; }  // squared: closer to how loudness is heard
+
     // Peak at t in dBFS, falling 40 dB a second after a loud moment. -1: what is heard, all unmuted tracks together.
     static constexpr float kQuiet = -60;
     float level(int track, double t) const;
@@ -64,6 +67,7 @@ private:
     MediaFile info_;
     std::vector<double> keyframes_;
     std::deque<Track> tracks_;
+    std::atomic<float> gain_{1};
     SIZE size_{};
     std::vector<uint8_t> upload_;
     std::unique_ptr<Frame> shown_;

@@ -464,6 +464,7 @@ private:
         selected_ = file;
         try {
             player_ = std::make_unique<Player>(dev_.get(), library_.root() / file, [h = wnd_] { PostMessageW(h, WM_WAKE, 0, 0); });
+            player_->setVolume(volume_);
             in_ = 0;
             out_ = player_->duration();
         } catch (const std::exception& e) {
@@ -712,14 +713,54 @@ private:
     void drawMeter(ImVec2 a, ImVec2 b, float level, bool dim) {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         dl->AddRectFilled(a, b, IM_COL32(48, 50, 56, 255));
-        const auto x = [&](float db) { return a.x + (b.x - a.x) * (1 - db / Player::kQuiet); };
+        const auto y = [&](float db) { return a.y + (b.y - a.y) * db / Player::kQuiet; };
         const int alpha = dim ? 90 : 255;
         const auto part = [&](float from, float to, ImU32 colour) {
-            if (level > from) dl->AddRectFilled({x(from), a.y}, {x(std::min(level, to)), b.y}, colour);
+            if (level > from) dl->AddRectFilled({a.x, y(std::min(level, to))}, {b.x, y(from)}, colour);
         };
         part(Player::kQuiet, -12, IM_COL32(80, 190, 110, alpha));
         part(-12, -3, IM_COL32(235, 190, 70, alpha));
         part(-3, 0, IM_COL32(230, 70, 70, alpha));
+    }
+
+    float columnWidth(const char* name) const {
+        return std::clamp(ImGui::CalcTextSize(name).x + 14 * scale_, 48 * scale_, 110 * scale_);
+    }
+
+    float mixerWidth() const {
+        float w = columnWidth("Master");
+        for (const auto& t : player_->tracks()) w += columnWidth(t.title.c_str());
+        return w;
+    }
+
+    // A meter per track and the master with the playback volume, names underneath.
+    void drawMixer(float height) {
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        const double t = player_->playing() ? player_->position() : player_->shownFrame().first;
+        const float bar = 12 * scale_, bottom = at.y + height - ImGui::GetTextLineHeight() - 4 * scale_;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        float x = at.x;
+        const auto column = [&](const char* name, float level, bool dim, float shift) {
+            const float w = columnWidth(name), mid = x + w / 2 + shift;
+            drawMeter({mid - bar / 2, at.y}, {mid + bar / 2, bottom}, level, dim);
+            const float text = std::min(ImGui::CalcTextSize(name).x, w - 4 * scale_);
+            dl->PushClipRect({x, bottom}, {x + w - 2 * scale_, at.y + height}, true);
+            dl->AddText({x + (w - text) / 2, bottom + 4 * scale_}, ImGui::GetColorU32(dim ? ImGuiCol_TextDisabled : ImGuiCol_Text), name);
+            dl->PopClipRect();
+            x += w;
+        };
+        for (size_t i = 0; i < player_->tracks().size(); ++i) {
+            const auto& k = player_->tracks()[i];
+            column(k.title.c_str(), player_->level(int(i), t), k.muted, 0);
+        }
+        const float slider = 16 * scale_;
+        ImGui::SetCursorScreenPos({x + columnWidth("Master") / 2 + 2 * scale_, at.y});
+        if (ImGui::VSliderFloat("##volume", {slider, bottom - at.y}, &volume_, 0, 1, "", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput))
+            player_->setVolume(volume_);
+        ImGui::SetItemTooltip("Playback volume %.0f%%. Exports keep their full volume.", volume_ * 100);
+        column("Master", player_->level(-1, t), false, -bar / 2 - 2 * scale_);
+        ImGui::SetCursorScreenPos(at);
+        ImGui::Dummy({x - at.x, height});
     }
 
     void drawEditor() {
@@ -743,8 +784,10 @@ private:
 
         // Everything below the picture has a fixed height; the picture gets the rest.
         const float rowH = ImGui::GetFrameHeightWithSpacing();
-        const float below = 50 * scale_ + ImGui::GetStyle().ItemSpacing.y + rowH * 5 + ImGui::GetTextLineHeightWithSpacing() * 2;
-        const ImVec2 room{ImGui::GetContentRegionAvail().x, std::max(80 * scale_, ImGui::GetContentRegionAvail().y - below)};
+        const float below = 46 * scale_ + rowH * 5 + ImGui::GetTextLineHeightWithSpacing() * 2;
+        const bool sound = !player_->tracks().empty();
+        const float mixer = sound ? mixerWidth() + ImGui::GetStyle().ItemSpacing.x : 0;
+        const ImVec2 room{ImGui::GetContentRegionAvail().x - mixer, std::max(80 * scale_, ImGui::GetContentRegionAvail().y - below)};
         const ImVec2 at = ImGui::GetCursorScreenPos();
         if (ImGui::InvisibleButton("picture", room)) playPause();
         ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -758,6 +801,13 @@ private:
         }
         if (const std::string e = player_->error(); !e.empty())
             dl->AddText({at.x + 12 * scale_, at.y + 12 * scale_}, kAccent, ("Preview problem: " + e).c_str());
+
+        if (sound) {
+            ImGui::SameLine();
+            ImGui::BeginGroup();
+            drawMixer(room.y);
+            ImGui::EndGroup();
+        }
 
         drawTimeline();
 
@@ -778,7 +828,6 @@ private:
         ImGui::AlignTextToFramePadding();
         if (player_->tracks().empty()) ImGui::TextDisabled("No sound in this clip");
         else ImGui::TextUnformatted("Sound:");
-        const double heard = player_->playing() ? player_->position() : player_->shownFrame().first;
         int unmuted = 0;
         for (size_t i = 0; i < player_->tracks().size(); ++i) {
             auto& t = player_->tracks()[i];
@@ -788,22 +837,7 @@ private:
             if (ImGui::Checkbox(t.title.c_str(), &on)) t.muted = !on;
             ImGui::PopID();
             unmuted += on;
-            const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-            drawMeter({a.x, b.y + 2 * scale_}, {b.x, b.y + 6 * scale_}, player_->level(int(i), heard), !on);
         }
-        if (!player_->tracks().empty()) {
-            // What is heard, in the rest of the row.
-            ImGui::SameLine(0, 16 * scale_);
-            const ImVec2 a = ImGui::GetCursorScreenPos(), size{ImGui::GetContentRegionAvail().x, ImGui::GetFrameHeight()};
-            if (size.x > 60 * scale_) {
-                ImGui::Dummy(size);
-                ImGui::SetItemTooltip("Volume of everything that isn't muted. Yellow from -12 dB, red from -3 dB.");
-                drawMeter({a.x, a.y + size.y * 0.25f}, {a.x + size.x, a.y + size.y * 0.75f}, player_->level(-1, heard), false);
-            } else {
-                ImGui::NewLine();
-            }
-        }
-        ImGui::Dummy({0, 4 * scale_});
 
         const double start = snapToKeyframe(player_->keyframes(), in_);
         std::string text = "Exports " + clock(start) + " to " + clock(out_) + " (" + clock(out_ - start) + ")";
@@ -914,6 +948,7 @@ private:
     std::unique_ptr<PictureView> picture_;
     std::unique_ptr<Player> player_;
     double in_ = 0, out_ = 0;
+    float volume_ = 1;  // of the preview, kept from clip to clip
     int dragging_ = 0;  // 1 = playhead, 2 = start, 3 = end
     bool resume_ = false;
     double draggedTo_ = -1;
