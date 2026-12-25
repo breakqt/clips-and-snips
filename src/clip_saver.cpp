@@ -8,12 +8,13 @@ void ClipSaver::release() {
     for (auto& a : audio_) a->ring().endRead();
 }
 
-void ClipSaver::start(std::filesystem::path file, int64_t end) {
+void ClipSaver::start(std::function<std::filesystem::path()> name, int64_t end) {
     wait();
     // Pinned here, not on the new thread, so the clip ends at the hotkey.
     int64_t first = 0;
     if (!ring_.beginRead(end - window_, end, &first)) {
         log_("nothing buffered yet, no clip saved");
+        if (done_) done_({});
         return;
     }
     // The audio covers exactly what the video does, including its extra
@@ -24,15 +25,20 @@ void ClipSaver::start(std::filesystem::path file, int64_t end) {
     }
     busy_ = true;
     try {
-        thread_ = std::thread([this, first, file = std::move(file)] {
+        thread_ = std::thread([this, first, name = std::move(name)] {
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            bool ok = false;
+            std::filesystem::path file;
             try {
+                file = name();
                 save(file, first);
                 ++saved_;
+                ok = true;
             } catch (const std::exception& e) {
                 log_(std::string("SAVE FAILED: ") + e.what());
             }
             release();
+            if (done_) done_(ok ? file : std::filesystem::path());
             busy_ = false;
         });
     } catch (...) {

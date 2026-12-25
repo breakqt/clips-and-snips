@@ -1,0 +1,201 @@
+#include "clip_library.h"
+#include "text.h"
+#include <algorithm>
+#include <shlobj.h>
+#include <winrt/Windows.Data.Json.h>
+#include <winrt/Windows.Foundation.Collections.h>
+
+namespace fs = std::filesystem;
+using namespace winrt::Windows::Data::Json;
+
+fs::path ClipLibrary::defaultFolder() {
+    PWSTR videos = nullptr;
+    const HRESULT hr = SHGetKnownFolderPath(FOLDERID_Videos, 0, nullptr, &videos);
+    const fs::path p = SUCCEEDED(hr) ? videos : L"";
+    CoTaskMemFree(videos);
+    if (p.empty()) throw std::runtime_error("Windows has no Videos folder; choose a clip folder");
+    return p / L"Clipper";
+}
+
+std::wstring ClipLibrary::folderName(const std::wstring& game) {
+    std::wstring s;
+    for (const wchar_t c : game.substr(0, 80))
+        if (c == L':') s += L" -";  // "Hades: II" reads better than "Hades II"
+        else if (c >= 32 && !wcschr(L"<>\"/\\|?*", c)) s += c;
+    while (!s.empty() && (s.back() == L' ' || s.back() == L'.')) s.pop_back();
+    while (!s.empty() && s.front() == L' ') s.erase(0, 1);
+    const std::wstring stem = lower(s.substr(0, s.find(L'.')));
+    static const wchar_t* kReserved[] = {L"con", L"prn", L"aux", L"nul"};
+    const bool port = stem.size() == 4 && (stem.starts_with(L"com") || stem.starts_with(L"lpt")) && iswdigit(stem[3]);
+    if (port || std::any_of(std::begin(kReserved), std::end(kReserved), [&](auto* r) { return stem == r; })) s = L"_" + s;
+    return s.empty() ? L"Unknown game" : s;
+}
+
+static fs::path unused(const fs::path& folder, const std::wstring& stem) {
+    fs::path p = folder / (stem + L".mp4");
+    for (int i = 2; fs::exists(p); ++i) p = folder / (stem + L" (" + std::to_wstring(i) + L").mp4");
+    return p;
+}
+
+fs::path ClipLibrary::newClipPath(const fs::path& root, const std::wstring& game) {
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    wchar_t when[32];
+    swprintf_s(when, L" %04d-%02d-%02d %02d-%02d-%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    const std::wstring name = folderName(game);
+    fs::create_directories(root / name);
+    return unused(root / name, name + when);
+}
+
+ClipLibrary::ClipLibrary(fs::path root) : root_(std::move(root)) {
+    const fs::path index = root_ / L"clips.json";
+    if (!fs::exists(index)) return;
+    const std::string text = readFile(index);  // a read error must not look like an empty library
+    try {
+        for (const auto& v : JsonObject::Parse(winrt::to_hstring(text)).GetNamedArray(L"clips")) {
+            const JsonObject o = v.GetObject();
+            Clip c;
+            c.file = o.GetNamedString(L"file");
+            c.game = o.GetNamedString(L"game");
+            c.exe = o.GetNamedString(L"exe");
+            c.bytes = int64_t(o.GetNamedNumber(L"bytes"));
+            c.starred = o.GetNamedBoolean(L"starred");
+            clips_.push_back(std::move(c));
+        }
+    } catch (const winrt::hresult_error&) {
+        // Without the index nothing old can be deleted, so this fails safe.
+        clips_.clear();
+        damaged_ = true;
+        fs::path aside = index;
+        aside += L".damaged";
+        MoveFileExW(index.c_str(), aside.c_str(), MOVEFILE_REPLACE_EXISTING);
+    }
+}
+
+void ClipLibrary::save() const {
+    std::string s = "{\n  \"clips\": [";
+    for (size_t i = 0; i < clips_.size(); ++i) {
+        const Clip& c = clips_[i];
+        s += (i ? ",\n    { \"file\": " : "\n    { \"file\": ") + jsonText(c.file) + ", \"game\": " + jsonText(c.game) +
+             ", \"exe\": " + jsonText(c.exe) + ", \"bytes\": " + std::to_string(c.bytes) +
+             ", \"starred\": " + (c.starred ? "true" : "false") + " }";
+    }
+    writeFile(root_ / L"clips.json", s + "\n  ]\n}\n");
+}
+
+bool ClipLibrary::ours(const Clip& c) const {
+    const fs::path rel(c.file);
+    if (rel.empty() || !rel.is_relative() || rel.has_root_path()) return false;
+    if (lower(rel.extension()) != L".mp4") return false;
+    for (const auto& part : rel)
+        if (part == L"..") return false;
+    std::error_code ec;
+    const fs::path full = root_ / rel;
+    if (!fs::is_regular_file(fs::symlink_status(full, ec))) return false;
+    const auto size = fs::file_size(full, ec);
+    return !ec && int64_t(size) == c.bytes;
+}
+
+void ClipLibrary::add(const fs::path& file, const std::wstring& game, const std::wstring& exe) {
+    // Entries whose file was deleted or renamed in Explorer end here. A file
+    // that merely changed keeps its entry, and with it its star.
+    std::erase_if(clips_, [&](const Clip& c) {
+        std::error_code ec;
+        return !fs::exists(root_ / c.file, ec) && !ec;
+    });
+    clips_.push_back({file.lexically_relative(root_), game, exe, int64_t(fs::file_size(file)), false});
+    save();
+}
+
+std::optional<Clip> ClipLibrary::last() const {
+    for (auto c = clips_.rbegin(); c != clips_.rend(); ++c) {
+        std::error_code ec;
+        if (fs::exists(root_ / c->file, ec)) return *c;
+    }
+    return std::nullopt;
+}
+
+void ClipLibrary::setStarred(const std::wstring& file, bool starred) {
+    for (auto& c : clips_)
+        if (c.file == file) c.starred = starred;
+    save();
+}
+
+std::vector<std::wstring> ClipLibrary::games() const {
+    std::vector<std::wstring> out;
+    for (const auto& c : clips_)
+        if (std::find(out.begin(), out.end(), c.game) == out.end()) out.push_back(c.game);
+    return out;
+}
+
+ClipLibrary::Usage ClipLibrary::usage() const {
+    Usage u;
+    for (const auto& c : clips_) {
+        if (!ours(c)) continue;
+        u.total += c.bytes;
+        if (c.starred) u.starred += c.bytes;
+    }
+    return u;
+}
+
+ClipLibrary::Pruned ClipLibrary::prune(int64_t limit, const std::wstring& keep, bool dryRun) {
+    Pruned out;
+    if (limit <= 0) return out;
+    const Usage u = usage();
+    if (u.starred > limit) {
+        out.starsOverLimit = true;
+        return out;
+    }
+    int64_t total = u.total;
+    for (auto c = clips_.begin(); c != clips_.end() && total > limit;) {
+        if (c->starred || c->file == keep || !ours(*c)) {
+            ++c;
+            continue;
+        }
+        // A clip that is open somewhere still counts as gone: it goes next time,
+        // rather than a newer one in its place.
+        total -= c->bytes;
+        if (dryRun || DeleteFileW((root_ / c->file).c_str())) {
+            out.deleted.push_back(c->file);
+            c = dryRun ? c + 1 : clips_.erase(c);
+        } else {
+            out.inUse.push_back(c->file);
+            ++c;
+        }
+    }
+    if (!dryRun && !out.deleted.empty()) save();
+    return out;
+}
+
+size_t ClipLibrary::countElsewhere(const std::wstring& exe, const std::wstring& game) const {
+    return size_t(std::count_if(clips_.begin(), clips_.end(), [&](const Clip& c) {
+        std::error_code ec;
+        return lower(c.exe) == lower(exe) && c.game != game && fs::exists(root_ / c.file, ec);
+    }));
+}
+
+ClipLibrary::Moved ClipLibrary::moveTo(const std::wstring& exe, const std::wstring& game) {
+    Moved out;
+    const std::wstring name = folderName(game);
+    fs::create_directories(root_ / name);
+    for (auto& c : clips_) {
+        if (lower(c.exe) != lower(exe) || c.game == game) continue;
+        const fs::path from = root_ / c.file;
+        std::error_code ec;
+        if (!fs::exists(from, ec)) continue;
+        std::wstring stem = from.stem();
+        if (const std::wstring old = folderName(c.game); stem.starts_with(old)) stem = name + stem.substr(old.size());
+        const fs::path to = lower(from.parent_path()) == lower(root_ / name) && from.stem() == stem
+                                ? from : unused(root_ / name, stem);
+        if (to != from && !MoveFileW(from.c_str(), to.c_str())) {
+            ++out.failed;
+            continue;
+        }
+        c.file = to.lexically_relative(root_);
+        c.game = game;
+        ++out.moved;
+        if (from.parent_path() != root_) RemoveDirectoryW(from.parent_path().c_str());  // only works once empty
+    }
+    save();
+    return out;
+}

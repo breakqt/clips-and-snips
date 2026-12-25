@@ -13,12 +13,16 @@ using AudioTracks = std::vector<std::unique_ptr<AudioTrack>>;
 class ClipSaver {
 public:
     // window = clip length in video frames
-    ClipSaver(RingBuffer& ring, const AVCodecContext* video, AudioTracks& audio, int64_t window, Encoder::Log log)
-        : ring_(ring), video_(video), audio_(audio), window_(window), log_(std::move(log)) {}
+    // done: told each clip's file once it is complete, or an empty path if it failed
+    using Done = std::function<void(const std::filesystem::path&)>;
+    ClipSaver(RingBuffer& ring, const AVCodecContext* video, AudioTracks& audio, int64_t window, Encoder::Log log, Done done)
+        : ring_(ring), video_(video), audio_(audio), window_(window), log_(std::move(log)), done_(std::move(done)) {}
     ~ClipSaver() { wait(); }
 
     bool busy() const { return busy_; }
-    void start(std::filesystem::path file, int64_t end);  // clip stops before frame `end`; only when not busy
+    // Clip stops before frame `end`; only when not busy. `name` runs on the saving
+    // thread, because a sleeping drive can take seconds to answer.
+    void start(std::function<std::filesystem::path()> name, int64_t end);
     void wait() { if (thread_.joinable()) thread_.join(); }
     int saved() const { return saved_; }
 
@@ -31,6 +35,7 @@ private:
     AudioTracks& audio_;
     const int64_t window_;
     Encoder::Log log_;
+    Done done_;
     std::thread thread_;
     std::atomic<bool> busy_{false};
     std::atomic<int> saved_{0};

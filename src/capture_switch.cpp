@@ -1,4 +1,5 @@
 #include "capture_switch.h"
+#include "window_info.h"
 #include <dwmapi.h>
 
 static constexpr double kLossWindow = 10.0;  // this many losses in this window = revocation loop
@@ -79,7 +80,8 @@ bool CaptureSwitch::followWindow(double now) {
         EnumWindows([](HWND h, LPARAM p) -> BOOL {
             auto& s = *reinterpret_cast<Find*>(p);
             RECT r;
-            if (pidOf(h) != s.pid || !IsWindowVisible(h) || GetWindow(h, GW_OWNER) || !GetClientRect(h, &r))
+            if (pidOf(h) != s.pid || !IsWindowVisible(h) || GetWindow(h, GW_OWNER) || isConsole(h) ||
+                !GetClientRect(h, &r))
                 return TRUE;
             const LONG a = r.right * r.bottom;
             if (a > s.area) { s.area = a; s.best = h; }

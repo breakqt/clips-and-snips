@@ -1,0 +1,162 @@
+// Unit tests for settings, game detection and the clip index. Works only in
+// its own folder under %TEMP%.
+#include "../src/clip_library.h"
+#include "../src/config.h"
+#include "../src/game_detect.h"
+#include "../src/text.h"
+#include <cstdio>
+
+namespace fs = std::filesystem;
+
+static int g_failed = 0;
+#define CHECK(x) \
+    do { if (!(x)) { printf("FAILED line %d: %s\n", __LINE__, #x); ++g_failed; } } while (0)
+
+static void put(const fs::path& p, size_t bytes) {
+    fs::create_directories(p.parent_path());
+    std::ofstream(p, std::ios::binary) << std::string(bytes, 'x');
+}
+
+static void config() {
+    Config c;
+    c.clipFolder = L"D:\\Clips \"new\"";
+    c.storageLimitGB = 0.5;
+    c.apps = {{L"C:\\Games\\A\\a.exe", L"Pok\u00e9mon", false}, {L"b.exe", L"", true}};
+    const Config back = Config::parse(c.json());
+    CHECK(back.clipFolder == c.clipFolder && back.apps == c.apps && back.storageLimitGB == 0.5);
+    CHECK(back.storageLimitBytes() == 512LL * 1024 * 1024);
+    CHECK(Config::parse("{}").storageLimitGB == 0);  // never deletes unless asked
+    CHECK(back.rule(L"c:\\games\\a\\A.EXE")->name == L"Pok\u00e9mon");
+    CHECK(back.rule(L"D:\\x\\B.exe")->ignore);
+    CHECK(!back.rule(L"D:\\x\\a.exe"));
+    for (const char* bad : {"", "{", "{\"fps\": 0}", "{\"fps\": \"60\"}", "{\"storageLimitGB\": -1}", "{\"hotkey\": \"S\"}",
+                            "{\"audio\": \"all\"}", "{\"apps\": [{\"exe\": \"a.exe\"}]}", "{\"clipFolder\": \"D:\\Clips\"}"}) {
+        bool threw = false;
+        try { Config::parse(bad); } catch (const std::exception&) { threw = true; }
+        if (!threw) { printf("FAILED: accepted %s\n", bad); ++g_failed; }
+    }
+}
+
+static void detection(const fs::path& tmp) {
+    const fs::path steam = tmp / L"Steam", lib = tmp / L"Library";
+    fs::create_directories(steam / L"steamapps");
+    std::string path = utf8(lib.native()), escaped;
+    for (const char c : path) escaped += c == '\\' ? "\\\\" : std::string(1, c);
+    writeFile(steam / L"steamapps" / L"libraryfolders.vdf", "\"libraryfolders\"\n{\n\"0\"\n{\n\t\"path\"\t\t\"" + escaped + "\"\n}\n}\n");
+    fs::create_directories(lib / L"steamapps" / L"common" / L"SDV");
+    writeFile(lib / L"steamapps" / L"appmanifest_1.acf",
+              "\"AppState\"\n{\n\t\"name\"\t\t\"Stardew Valley\xE2\x84\xA2\"\n\t\"installdir\"\t\t\"SDV\"\n}\n");
+    fs::create_directories(tmp / L"Epic");
+    writeFile(tmp / L"Epic" / L"a.item", "{\"DisplayName\": \"Hades: II\", \"InstallLocation\": \"E:/Epic/HadesII\", \"AppCategories\": [\"public\", \"games\"]}");
+    writeFile(tmp / L"Epic" / L"b.item", "{\"DisplayName\": \"Editor\", \"InstallLocation\": \"E:/Epic/UE\", \"AppCategories\": [\"engines\"]}");
+    writeFile(tmp / L"Epic" / L"c.item", "{ damaged");
+
+    GameDetector d;
+    d.scanSteam(steam);
+    d.scanEpic(tmp / L"Epic");
+    d.addKnownExe(L"C:\\Riot\\League of Legends\\Game\\League of Legends.exe");
+    d.addKnownExe(L"C:\\Program Files (x86)\\Overwatch\\_retail_\\Overwatch.exe");
+    d.addKnownExe(L"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe");
+    d.addKnownExe(L"C:\\Games\\solo.exe");
+    Config c;
+    const auto is = [&](const std::wstring& exe, const wchar_t* game) {
+        const auto g = d.resolve(exe, c);
+        if (game ? g == std::optional<std::wstring>(game) : !g) return;
+        printf("FAILED: %ls -> %ls\n", exe.c_str(), g ? g->c_str() : L"(none)");
+        ++g_failed;
+    };
+    const std::wstring sdv = (lib / L"steamapps" / L"common" / L"SDV").native();
+    is(sdv + L"\\Stardew Valley.exe", L"Stardew Valley");
+    is(sdv + L"\\StardewModdingAPI.exe", L"Stardew Valley");  // mod loader
+    is(sdv + L"\\dotnet\\dotnet.exe", L"Stardew Valley");     // bundled runtime
+    is(sdv + L" 2\\game.exe", L"SDV 2");                      // similar folder name, no record
+    is(sdv + L"\\UnityCrashHandler64.exe", nullptr);
+    is(L"E:\\Epic\\HadesII\\x64\\Hades2.exe", L"Hades: II");
+    is(L"E:\\Epic\\UE\\UnrealEditor.exe", nullptr);
+    is(L"C:\\Riot\\League of Legends\\Game\\League of Legends.exe", L"League of Legends");
+    is(L"C:\\Riot\\League of Legends\\LeagueClientUx.exe", nullptr);
+    is(L"C:\\Program Files (x86)\\Overwatch\\_retail_\\Overwatch.exe", L"Overwatch");
+    is(L"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", nullptr);
+    is(L"C:\\Program Files\\VideoLAN\\VLC\\vlc.exe", nullptr);
+    is(L"C:\\Program Files\\Other\\thing.exe", nullptr);
+    is(L"C:\\Games\\solo.exe", L"solo");
+    is(L"C:\\Games\\other.exe", nullptr);  // shares a folder with a game, nothing more
+    is(L"D:\\SteamLibrary\\steamapps\\common\\wallpaper_engine\\wallpaper64.exe", nullptr);
+    is(L"D:\\XboxGames\\Halo Infinite\\Content\\HaloInfinite.exe", L"Halo Infinite");
+    is(L"C:\\Windows\\System32\\notepad.exe", nullptr);
+    c.setRule({sdv + L"\\Stardew Valley.exe", L"Farm", false});
+    c.setRule({sdv + L"\\StardewModdingAPI.exe", L"", true});
+    c.setRule({L"C:\\Program Files\\VideoLAN\\VLC\\vlc.exe", L"Movies", false});
+    is(sdv + L"\\stardew valley.exe", L"Farm");
+    is(sdv + L"\\StardewModdingAPI.exe", nullptr);
+    is(L"C:\\Program Files\\VideoLAN\\VLC\\vlc.exe", L"Movies");
+}
+
+static void library(const fs::path& root) {
+    CHECK(ClipLibrary::folderName(L"Hades: II") == L"Hades - II");
+    CHECK(ClipLibrary::folderName(L"..") == L"Unknown game");
+    CHECK(ClipLibrary::folderName(L"CON") == L"_CON");
+    CHECK(ClipLibrary::folderName(L"a/b\\c?") == L"abc");
+
+    const auto clip = [&](const wchar_t* f) { return root / L"A" / f; };
+    {
+        ClipLibrary lib(root);
+        for (const wchar_t* f : {L"1.mp4", L"2.mp4", L"3.mp4", L"4.mp4", L"5.mp4"}) {
+            put(clip(f), 100);
+            lib.add(clip(f), L"A", L"C:\\a.exe");
+        }
+        lib.setStarred(L"A\\1.mp4", true);
+    }
+    put(clip(L"mine.mp4"), 1000);   // never recorded by the app
+    put(clip(L"3.mp4"), 150);       // edited since
+    ClipLibrary lib(root);          // reloaded from disk
+    CHECK(lib.usage().total == 400 && lib.usage().starred == 100);
+    CHECK(lib.last()->file == L"A\\5.mp4");
+
+    CHECK(lib.prune(0, L"").deleted.empty());  // off
+    CHECK(lib.prune(300, L"", true).deleted.size() == 1 && fs::exists(clip(L"2.mp4")));  // dry run
+    CHECK(lib.prune(50, L"").starsOverLimit && fs::exists(clip(L"2.mp4")));
+    {
+        const winrt::file_handle open(CreateFileW(clip(L"2.mp4").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
+        const auto p = lib.prune(300, L"A\\5.mp4");
+        CHECK(p.deleted.empty() && p.inUse.size() == 1 && fs::exists(clip(L"4.mp4")));
+    }
+    CHECK(lib.prune(300, L"A\\5.mp4").deleted == std::vector<std::wstring>{L"A\\2.mp4"});
+    CHECK(lib.prune(100, L"A\\5.mp4").deleted == std::vector<std::wstring>{L"A\\4.mp4"});
+    CHECK(fs::exists(clip(L"1.mp4")) && !fs::exists(clip(L"2.mp4")) && fs::exists(clip(L"3.mp4")) &&
+          !fs::exists(clip(L"4.mp4")) && fs::exists(clip(L"5.mp4")) && fs::exists(clip(L"mine.mp4")));
+
+    put(root / L"Old" / L"Old 2026.mp4", 10);
+    lib.add(root / L"Old" / L"Old 2026.mp4", L"Old", L"C:\\old.exe");
+    put(root / L"New" / L"New 2026.mp4", 10);
+    CHECK(lib.countElsewhere(L"c:\\OLD.exe", L"New") == 1);
+    CHECK(lib.moveTo(L"C:\\old.exe", L"New").moved == 1);
+    CHECK(lib.last()->file == L"New\\New 2026 (2).mp4" && lib.last()->game == L"New");
+    CHECK(!fs::exists(root / L"Old") && fs::exists(root / lib.last()->file));
+
+    // An index that points outside the folder must not delete anything there.
+    put(root / L"precious.mp4", 10);
+    const fs::path inner = root / L"inner";
+    fs::create_directories(inner);
+    writeFile(inner / L"clips.json", "{\"clips\": [{\"file\": \"..\\\\precious.mp4\", \"game\": \"\", \"exe\": \"\", \"bytes\": 10, \"starred\": false}]}");
+    CHECK(ClipLibrary(inner).prune(1, L"").deleted.empty() && fs::exists(root / L"precious.mp4"));
+    writeFile(inner / L"clips.json", "{ damaged");
+    CHECK(ClipLibrary(inner).damaged() && fs::exists(inner / L"clips.json.damaged"));
+}
+
+int main() {
+    winrt::init_apartment();
+    const fs::path tmp = fs::canonical(fs::temp_directory_path()) / (L"clipper-test-" + std::to_wstring(GetCurrentProcessId()));
+    try {
+        config();
+        detection(tmp / L"detect");
+        library(tmp / L"clips");
+    } catch (const std::exception& e) {
+        printf("FAILED: %s\n", e.what());
+        ++g_failed;
+    }
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+    puts(g_failed ? "library tests FAILED" : "library tests passed");
+    return g_failed != 0;
+}

@@ -39,12 +39,12 @@ Hotkey Hotkey::parse(const std::wstring& text) {
                 if (part == k.name) vk = k.vk;
             typing = vk == VK_SPACE;
         }
-        if (!vk) throw std::runtime_error("--hotkey: unknown key; use e.g. Alt+F10, Ctrl+Shift+S or Pause");
-        if (h.vk) throw std::runtime_error("--hotkey: use one key plus Ctrl, Alt, Shift or Win");
+        if (!vk) throw std::runtime_error("hotkey: unknown key; use e.g. Alt+F10, Ctrl+Shift+S or Pause");
+        if (h.vk) throw std::runtime_error("hotkey: use one key plus Ctrl, Alt, Shift or Win");
         h.vk = vk;
     }
-    if (!h.vk) throw std::runtime_error("--hotkey: needs a key, e.g. Alt+F10");
+    if (!h.vk) throw std::runtime_error("hotkey: needs a key, e.g. Alt+F10");
     if (typing && !(h.mods & (MOD_CONTROL | MOD_ALT | MOD_WIN)))
-        throw std::runtime_error("--hotkey: add Ctrl, Alt or Win, or that key stops working everywhere else");
+        throw std::runtime_error("hotkey: add Ctrl, Alt or Win, or that key stops working everywhere else");
     return h;
 }

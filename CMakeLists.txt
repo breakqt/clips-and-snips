@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(clipper LANGUAGES CXX)
+project(clipper LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -12,8 +12,12 @@ if(NOT EXISTS "${FFMPEG_DIR}/include/libavcodec/avcodec.h")
   message(FATAL_ERROR "FFmpeg dev build not found in ${FFMPEG_DIR}")
 endif()
 
-add_executable(clipper
-  src/main.cpp
+add_library(core STATIC
+  src/session.cpp
+  src/window_info.cpp
+  src/config.cpp
+  src/clip_library.cpp
+  src/game_detect.cpp
   src/converter.cpp
   src/capture_wgc.cpp
   src/capture_dda.cpp
@@ -27,11 +31,20 @@ add_executable(clipper
   src/audio_timeline.cpp
   src/audio_wasapi.cpp
   src/audio_track.cpp)
-target_compile_definitions(clipper PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
-target_compile_options(clipper PRIVATE /W4 /utf-8 /permissive- /EHsc)
-target_include_directories(clipper SYSTEM PRIVATE "${FFMPEG_DIR}/include")
-target_link_directories(clipper PRIVATE "${FFMPEG_DIR}/lib")
-target_link_libraries(clipper PRIVATE avcodec avformat avutil swresample d3d11 dxgi dwmapi windowsapp shell32 ole32 mmdevapi avrt)
+target_compile_definitions(core PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
+target_compile_options(core PUBLIC $<$<COMPILE_LANGUAGE:CXX>:/W4 /utf-8 /permissive- /EHsc>)
+target_include_directories(core SYSTEM PUBLIC "${FFMPEG_DIR}/include")
+target_link_directories(core PUBLIC "${FFMPEG_DIR}/lib")
+target_link_libraries(core PUBLIC avcodec avformat avutil swresample d3d11 dxgi dwmapi windowsapp shell32 ole32
+  user32 advapi32 version mmdevapi avrt)
+
+# The app: lives in the tray, no console.
+add_executable(clipper WIN32 src/tray.cpp src/chime.cpp src/clipper.rc)
+target_link_libraries(clipper PRIVATE core gdi32 comctl32 winmm)
+
+# The same recorder on a command line, for tests and diagnosis.
+add_executable(clipper-cli src/main.cpp)
+target_link_libraries(clipper-cli PRIVATE core)
 
 file(GLOB FFMPEG_DLLS
   "${FFMPEG_DIR}/bin/avcodec-*.dll" "${FFMPEG_DIR}/bin/avformat-*.dll"
@@ -70,3 +83,6 @@ target_compile_definitions(buffer_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_L
 target_compile_options(buffer_test PRIVATE /W4 /utf-8 /permissive- /EHsc)
 target_link_libraries(buffer_test PRIVATE user32)
 add_test(NAME buffer COMMAND buffer_test)
+add_executable(library_test tests/library_test.cpp)
+target_link_libraries(library_test PRIVATE core)
+add_test(NAME library COMMAND library_test)
