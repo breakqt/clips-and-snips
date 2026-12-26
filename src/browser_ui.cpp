@@ -8,10 +8,12 @@
 #include "player.h"
 #include "recorder_link.h"
 #include "sized_export.h"
+#include "startup.h"
 #include "text.h"
 #include "thumbnails.h"
 #include "window_info.h"
 #include <algorithm>
+#include <array>
 #include <cfloat>
 #include <d3dcompiler.h>
 #include <dwmapi.h>
@@ -344,6 +346,8 @@ public:
                 busy_ = kSettle;
             }
             const bool hidden = IsIconic(wnd_) || occluded_;
+            const bool metering = !hidden && tab_ == Tab::Settings && recorder_ && recorder_->phase == RecorderState::Buffering;
+            if (updateMeters(metering)) busy_ = std::max(busy_, 1);
             const bool playing = player_ && player_->playing();
             if (player_ && player_->update() && player_->picture()) {
                 picture_->set(player_->picture(), player_->size());
@@ -355,7 +359,7 @@ public:
                 continue;
             }
             // Nothing moves: sleep until something happens.
-            const DWORD nap = hidden ? (playing ? 15 : 200) : rescanAt_ ? 50 : 500;
+            const DWORD nap = hidden ? (playing ? 15 : 200) : metering ? 33 : rescanAt_ ? 50 : 500;
             MsgWaitForMultipleObjectsEx(watch_ != INVALID_HANDLE_VALUE, &watch_, nap, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             if (occluded_ && swap_->Present(0, DXGI_PRESENT_TEST) != DXGI_STATUS_OCCLUDED) {
                 occluded_ = false;
@@ -635,6 +639,7 @@ private:
         if (tab == Tab::Settings) {
             refreshStorage();
             refreshMicrophones();
+            startupBlocked_ = startupBlocked();
         }
     }
 
@@ -672,6 +677,36 @@ private:
             settingsProblem_ = std::string("Not saved: ") + e.what();
             return false;
         }
+    }
+
+    // The recorder does the same when it sees the setting, but it may not be running.
+    void startWithWindows(bool on) {
+        if (!change([on](Config& c) { c.startWithWindows = on; })) return;
+        try {
+            setStartup(on);
+        } catch (const std::exception& e) {
+            change([on](Config& c) { c.startWithWindows = !on; });
+            settingsProblem_ = std::string("Not changed: ") + e.what();
+        }
+        startupBlocked_ = startupBlocked();
+    }
+
+    // Up at once, down at 40 dB a second. True if there is something new to draw.
+    bool updateMeters(bool live) {
+        const double now = nowSec();
+        if (live && now < metersAt_) return false;
+        const float fall = float(std::min(now - metersAt_ + 0.033, 1.0) * 40);
+        metersAt_ = now + 0.033;
+        const RecorderLevels levels = live ? readLevels() : RecorderLevels();
+        const auto old = meters_;
+        const auto next = [&](std::optional<float>& shown, float peak) {
+            if (peak < 0) return shown.reset();
+            const float db = std::clamp(20 * std::log10(std::max(peak, 1e-6f)), Player::kQuiet, 0.f);
+            shown = std::max(db, shown.value_or(Player::kQuiet) - fall);
+        };
+        next(meters_[0], levels.sound);
+        next(meters_[1], levels.mic);
+        return meters_ != old;
     }
 
     // Runs f on the library new clips go into, which may not be the one on show.
@@ -1119,6 +1154,7 @@ private:
         case RecorderState::Buffering: return "Buffering";
         case RecorderState::Stopping: return "Stopping";
         case RecorderState::Interrupted: return "Interrupted";
+        case RecorderState::Paused: return "Paused, game minimized";
         default: return "Waiting for a game";
         }
     }
@@ -1613,6 +1649,7 @@ private:
         ImGui::EndGroup();
         if (two) ImGui::SameLine();
         ImGui::BeginGroup();
+        drawGeneralCard(width);
         drawSavingCard(width);
         drawStorageCard(width);
         drawIgnoredCard(width);
@@ -1753,6 +1790,56 @@ private:
         ImGui::EndChild();
     }
 
+    void drawGeneralCard(float width) {
+        card("General", width);
+        bool start = cfg_.startWithWindows;
+        if (ImGui::Checkbox("Start with Windows (minimized to tray)", &start)) startWithWindows(start);
+        if (cfg_.startWithWindows && startupBlocked_)
+            warning("Windows has this switched off. Turn Clips and Snips on under Startup apps in Task Manager.");
+        bool pause = cfg_.pauseWhenMinimized;
+        if (ImGui::Checkbox("Pause recording when game is minimized", &pause)) change([&](Config& c) { c.pauseWhenMinimized = pause; });
+        hint("A pause keeps the buffer, and clips skip the time in between.");
+        ImGui::EndChild();
+    }
+
+    // How loud a track is being recorded, from -60 dB to full scale.
+    void drawLevel(const std::optional<float>& level) {
+        const ImVec2 a = ImGui::GetCursorScreenPos(), size{ImGui::GetContentRegionAvail().x, 8 * scale_};
+        const ImVec2 b{a.x + size.x, a.y + size.y};
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(a, b, kWindow);
+        const auto x = [&](float db) { return b.x - size.x * db / Player::kQuiet; };
+        const auto part = [&](float from, float to, ImU32 colour) {
+            if (level && *level > from) dl->AddRectFilled({x(from), a.y}, {x(std::min(*level, to)), b.y}, colour);
+        };
+        part(Player::kQuiet, -12, IM_COL32(80, 190, 110, 255));  // as in the editor's mixer
+        part(-12, -3, IM_COL32(235, 190, 70, 255));
+        part(-3, 0, IM_COL32(230, 70, 70, 255));
+        dl->AddRect(a, b, faded(kMauve, level ? 255 : 90));
+        ImGui::Dummy(size);
+        if (!level) ImGui::SetItemTooltip("Moves while a game is being recorded.");
+    }
+
+    // The slider and meter of track n: 0 = the PC's sound, 1 = the microphone.
+    void drawVolume(int n, bool on, int Config::*setting) {
+        ImGui::PushID(n);
+        ImGui::BeginDisabled(!on);
+        label("Volume");
+        int& value = recordVolume_[n];
+        if (!volumeHeld_[n]) value = cfg_.*setting;
+        ImGui::SliderInt("##volume", &value, 0, 200, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+        volumeHeld_[n] = ImGui::IsItemActive();
+        // Saved once it is let go, as each change writes config.json.
+        if (ImGui::IsItemDeactivatedAfterEdit() && value != cfg_.*setting) change([&](Config& c) { c.*setting = value; });
+        ImGui::EndDisabled();
+        if (on) {
+            label("Level");
+            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (ImGui::GetFrameHeight() - 8 * scale_) / 2);
+            drawLevel(meters_[size_t(n)]);
+        }
+        ImGui::PopID();
+    }
+
     void drawSoundCard(float width) {
         card("Sound", width);
         label("PC sound");
@@ -1763,6 +1850,8 @@ private:
             if (cfg_.audio == value) brownButton(name, {w, 0});
             else if (ImGui::Button(name, {w, 0})) change([&, v = value](Config& c) { c.audio = v; });
         }
+        drawVolume(0, cfg_.audio != L"none", &Config::soundVolume);
+        ImGui::Spacing();
         label("Microphone");
         Options mics{{L"default", "Windows default"}, {L"none", "Off"}};
         for (const auto& m : mics_) mics.emplace_back(m, utf8(m));
@@ -1771,6 +1860,8 @@ private:
         if (cfg_.microphone != L"default" && cfg_.microphone != L"none" && std::find(mics_.begin(), mics_.end(), cfg_.microphone) == mics_.end())
             mics.emplace_back(cfg_.microphone, utf8(cfg_.microphone) + (std::any_of(mics_.begin(), mics_.end(), same) ? "" : " (not connected)"));
         if (const auto v = choice("##mic", cfg_.microphone, mics)) change([&](Config& c) { c.microphone = *v; });
+        drawVolume(1, cfg_.microphone != L"none", &Config::microphoneVolume);
+        hint("Volume changes apply within a second, to what is recorded from then on. They don't start the buffer over.");
         hint("Game only leaves out voice chat and music. On older versions of Windows 10 it records silence.");
         ImGui::EndChild();
     }
@@ -1949,6 +2040,11 @@ private:
 
     int seconds_ = 0;       // the buffer slider while it is held
     bool sliding_ = false;
+    int recordVolume_[2] = {};  // likewise, of the PC's sound and the microphone
+    bool volumeHeld_[2] = {};
+    std::array<std::optional<float>, 2> meters_;  // dB; nothing = not being recorded
+    double metersAt_ = 0;
+    bool startupBlocked_ = false;
     double other_ = 0;      // the box in the open list of numbers
     bool listening_ = false, swallow_ = false;  // for a new hotkey
     std::string hotkeyNote_;

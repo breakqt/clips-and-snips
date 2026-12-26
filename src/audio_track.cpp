@@ -53,13 +53,15 @@ void AudioTrack::keep(int seconds) {
 }
 
 void AudioTrack::start(double t0, Sink sink) {
-    t0_ = lastData_ = t0;
+    lastData_ = t0;
+    clock_.start(t0);
     sink_ = std::move(sink);
     thread_ = std::thread([this] { run(); });
 }
 
 void AudioTrack::stop(double length) {
     end_ = length;
+    clock_.resume(nowSec());  // while paused, the track would never get there
     if (thread_.joinable()) thread_.join();
 }
 
@@ -111,9 +113,11 @@ void AudioTrack::loop() {
         }
         if (in_) {
             const HRESULT hr = in_->read([&](const float* d, int n, const AudioFormat& f, double time, bool exact) {
+                const auto at = clock_.at(time);
+                if (!at) return;
                 lastData_ = nowSec();
                 // Estimated times jitter with thread scheduling, so they get more slack.
-                timeline_.push(d, n, f, time - t0_, exact ? 0.03 : 0.1);
+                timeline_.push(d, n, f, *at, exact ? 0.03 : 0.1);
             });
             if (FAILED(hr)) {
                 char why[64];
@@ -123,12 +127,12 @@ void AudioTrack::loop() {
             }
         }
         const double quietUntil = nowSec();
-        if (quietUntil - lastData_ > kQuiet) timeline_.padTo(std::min(quietUntil - t0_ - kQuiet, end));
+        if (quietUntil - lastData_ > kQuiet) timeline_.padTo(std::min(clock_.elapsed(quietUntil - kQuiet), end));
         error_ = timeline_.error();
         silence_ = timeline_.silence();
 
         if (double(timeline_.position()) / AudioTimeline::kRate >= end) break;
-        if (quietUntil - t0_ > end + kQuiet) {
+        if (clock_.elapsed(quietUntil) > end + kQuiet) {
             timeline_.padTo(end);
             break;
         }
@@ -215,9 +219,11 @@ void AudioTrack::addSamples(const float* s, int frames) {
         for (int i = 0; i < n; ++i) {
             float a = s[2 * i], b = s[2 * i + 1];
             if (mic) balance_.process(a, b);
-            l[i] = std::clamp(a, -1.f, 1.f);
-            r[i] = std::clamp(b, -1.f, 1.f);
+            volume_.process(a, b);
+            l[i] = a;
+            r[i] = b;
         }
+        volume_.publish();
         s += 2 * n;
         frames -= n;
         filled_ += n;

@@ -28,6 +28,9 @@ struct Config {
     double exportLimitMB = 20;  // millions of bytes, for the small export
     std::wstring exportCodec = L"h264";  // or av1: sharper at the same size, but old devices can't play it
     bool saveSound = true;
+    int soundVolume = 100, microphoneVolume = 100;  // percent, up to 200
+    bool pauseWhenMinimized = false;
+    bool startWithWindows = false;  // the registry entry follows this
     std::vector<AppRule> apps;
 
     // Throws with a readable reason; a bad file is never half applied.

@@ -3,7 +3,7 @@
 #include <cstring>
 
 // Change the version with the layout: during an upgrade, an old copy may still be running.
-static constexpr uint32_t kVersion = 0x434C5301;
+static constexpr uint32_t kVersion = 0x434C5302;
 
 struct RecorderData {
     int32_t phase, manual, bufferSeconds, bufferKeep;
@@ -15,9 +15,33 @@ struct RecorderData {
 struct RecorderBlock {
     std::atomic<uint32_t> version;
     std::atomic<uint32_t> turn;  // odd while the data is being written
+    std::atomic<float> sound, mic;  // each stands alone, so they need no turn
     RecorderData data;
 };
-static_assert(std::atomic<uint32_t>::is_always_lock_free);
+static_assert(std::atomic<uint32_t>::is_always_lock_free && std::atomic<float>::is_always_lock_free);
+
+// The recorder's block, opened anew each time: it is gone once the recorder is, even if it crashed.
+class BlockView {
+public:
+    explicit BlockView(const wchar_t* name) {
+        const HANDLE map = OpenFileMappingW(FILE_MAP_READ, FALSE, name);
+        if (!map) return;
+        block_ = static_cast<const RecorderBlock*>(MapViewOfFile(map, FILE_MAP_READ, 0, 0, sizeof(RecorderBlock)));
+        CloseHandle(map);
+    }
+    ~BlockView() {
+        if (block_) UnmapViewOfFile(block_);
+    }
+    BlockView(const BlockView&) = delete;
+    BlockView& operator=(const BlockView&) = delete;
+    // Null without a recorder, or with one of another version.
+    const RecorderBlock* get() const {
+        return block_ && block_->version.load(std::memory_order_acquire) == kVersion ? block_ : nullptr;
+    }
+
+private:
+    const RecorderBlock* block_ = nullptr;
+};
 
 template <size_t N>
 static void put(wchar_t (&to)[N], const std::wstring& from) {
@@ -33,6 +57,7 @@ RecorderPublisher::RecorderPublisher(const wchar_t* name) {
     if (!block_) return;
     block_->turn.store(0);
     publish({});
+    publishLevels({});
     block_->version.store(kVersion, std::memory_order_release);
 }
 
@@ -64,15 +89,23 @@ void RecorderPublisher::publish(const RecorderState& s) {
     block_->turn.store(turn + 2, std::memory_order_release);
 }
 
+void RecorderPublisher::publishLevels(const RecorderLevels& l) {
+    if (!block_) return;
+    block_->sound.store(l.sound, std::memory_order_relaxed);
+    block_->mic.store(l.mic, std::memory_order_relaxed);
+}
+
+RecorderLevels readLevels(const wchar_t* name) {
+    const BlockView view(name);
+    const RecorderBlock* block = view.get();
+    if (!block) return {};
+    return {block->sound.load(std::memory_order_relaxed), block->mic.load(std::memory_order_relaxed)};
+}
+
 std::optional<RecorderState> readRecorder(const wchar_t* name) {
-    // Opened anew each time: the block is gone once the recorder is, even if it crashed.
-    const HANDLE map = OpenFileMappingW(FILE_MAP_READ, FALSE, name);
-    if (!map) return std::nullopt;
-    const auto* block = static_cast<const RecorderBlock*>(MapViewOfFile(map, FILE_MAP_READ, 0, 0, sizeof(RecorderBlock)));
-    CloseHandle(map);
-    if (!block) return std::nullopt;
+    const BlockView view(name);
     std::optional<RecorderState> out;
-    if (block->version.load(std::memory_order_acquire) == kVersion) {
+    if (const RecorderBlock* block = view.get()) {
         for (int i = 0; i < 1000 && !out; ++i) {
             RecorderData d;
             const uint32_t turn = block->turn.load(std::memory_order_acquire);
@@ -86,7 +119,6 @@ std::optional<RecorderState> readRecorder(const wchar_t* name) {
                                 d.game, d.path, d.title, d.bufferUsed, d.bufferSize, d.bufferSeconds, d.bufferKeep};
         }
     }
-    UnmapViewOfFile(block);
     return out;
 }
 

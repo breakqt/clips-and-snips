@@ -42,6 +42,7 @@ add_library(core STATIC
   src/recorder_link.cpp
   src/app_icon.cpp
   src/config.cpp
+  src/startup.cpp
   src/clip_library.cpp
   src/game_detect.cpp
   src/converter.cpp

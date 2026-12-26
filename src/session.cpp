@@ -93,6 +93,7 @@ SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, cons
 
     std::optional<AudioDevices> devices;
     AudioTracks tracks;
+    AudioTrack *sound = nullptr, *mic = nullptr;
     if (opt.audio != L"none" || opt.mic != L"none") devices.emplace();
     if (opt.audio != L"none") {
         AudioSource src;
@@ -101,13 +102,22 @@ SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, cons
             GetWindowThreadProcessId(hwnd, &src.pid);
         }
         tracks.push_back(std::make_unique<AudioTrack>(src, *devices, 192000, log, hooks.notice));
+        sound = tracks.back().get();
     }
     if (opt.mic != L"none") {
         AudioSource src;
         src.kind = opt.mic == L"default" ? AudioSource::DefaultMic : AudioSource::NamedMic;
         src.mic = opt.mic;
         tracks.push_back(std::make_unique<AudioTrack>(src, *devices, 128000, log, hooks.notice));
+        mic = tracks.back().get();
     }
+    const auto setVolumes = [&] {
+        if (!opt.controls) return;
+        if (sound) sound->setVolume(opt.controls->soundVolume);
+        if (mic) mic->setVolume(opt.controls->micVolume);
+    };
+    setVolumes();
+    const auto shouldPause = [&] { return replay && opt.controls && opt.controls->pauseMinimized && cap.minimized(); };
 
     std::optional<RingBuffer> ring;
     std::optional<ClipSaver> saver;
@@ -131,8 +141,14 @@ SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, cons
     }
 
     log("waiting for the first picture");
-    const double waitFrom = nowSec();
-    while (!stop && !cap.tick(conv)) {
+    double waitFrom = nowSec();
+    while (!stop) {
+        if (shouldPause()) {
+            Sleep(50);
+            waitFrom = nowSec();
+            continue;
+        }
+        if (cap.tick(conv)) break;
         if (cap.ended()) throw std::runtime_error("the window closed");
         if (nowSec() - waitFrom > 30) throw std::runtime_error("no picture after 30 s");
         Sleep(5);
@@ -193,10 +209,11 @@ SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, cons
         log("recording to " + opt.out);
     }
 
-    const double t0 = nowSec();
+    double t0 = nowSec();  // moves on by the length of each pause
     for (size_t i = 0; i < tracks.size(); ++i)
         tracks[i]->start(t0, replay ? AudioTrack::Sink{} : [&mux, i](AVPacket* p) { mux->write(p, i + 1); });
-    double nextReport = t0 + 60, nextUse = t0;
+    double nextReport = t0 + 60, nextUse = t0, nextLevels = t0;
+    double pausedAt = 0;  // 0 = not paused
     int64_t tick = 0, missed = 0, freshCount = 1;
     double lastFresh = t0, longestStill = 0, work = 0, worst = 0;
     bool fresh = true;
@@ -213,6 +230,38 @@ SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, cons
         if (clock.slept(begin, awakeSec()) || std::any_of(tracks.begin(), tracks.end(), [](auto& t) { return t->slept(); })) {
             interrupted("the PC was asleep");
             break;
+        }
+        if (begin >= nextLevels) {
+            nextLevels = begin + 0.05;
+            setVolumes();
+            if (hooks.levels) hooks.levels(sound ? sound->takePeak() : -1.f, mic ? mic->takePeak() : -1.f);
+        }
+        // A pause cuts the time out of picture and sound alike, so a clip goes straight
+        // from the last moment before it to the first one after.
+        if (newestPts >= 0 && shouldPause() != (pausedAt > 0)) {
+            if (pausedAt > 0) {
+                for (auto& t : tracks) t->resume(begin);
+                t0 += begin - pausedAt;
+                pausedAt = 0;
+                lastFresh = begin;
+                log("the game is back, buffering again");
+            } else {
+                for (auto& t : tracks) t->pause(begin);
+                pausedAt = begin;
+                saveAt = std::min(saveAt, newestPts);  // no later frame comes out of the encoder for now
+                log("the game is minimized, buffering is paused");
+            }
+            if (hooks.paused) hooks.paused(pausedAt > 0);
+        }
+        if (pausedAt > 0) {
+            if (FAILED(dev->GetDeviceRemovedReason())) {
+                interrupted("the GPU was reset or removed during a pause");
+                break;
+            }
+            pollSave(newestPts);
+            serveSave(false);
+            Sleep(50);
+            continue;
         }
         try {
             if (tick > 0) fresh = cap.tick(conv);
@@ -273,7 +322,7 @@ SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, cons
             if (SetWaitableTimer(timer.get(), &d, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer.get(), INFINITE);
         }
     }
-    const double length = nowSec() - t0;
+    const double length = (pausedAt > 0 ? pausedAt : nowSec()) - t0;
     try {
         enc->flush(sink);
     } catch (const std::exception&) {

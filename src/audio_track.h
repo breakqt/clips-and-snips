@@ -2,7 +2,9 @@
 #include "audio_wasapi.h"
 #include "ff.h"
 #include "mic_balance.h"
+#include "pause_clock.h"
 #include "ring_buffer.h"
+#include "track_volume.h"
 #include <optional>
 #include <thread>
 
@@ -28,7 +30,12 @@ public:
     void keep(int seconds);           // buffer this much instead of using a sink
     RingBuffer& ring() { return *ring_; }
     void start(double t0, Sink sink = {});  // t0 = time of video frame 0, nowSec() clock
-    void stop(double length);         // finishes the track at this many seconds
+    void stop(double length);         // finishes the track at this many seconds, pauses not counted
+    // Sound from between the two is left out; the video's clock must do the same.
+    void pause(double now) { clock_.pause(now); }
+    void resume(double now) { clock_.resume(now); }
+    void setVolume(float v) { volume_.set(v); }
+    float takePeak() { return volume_.takePeak(); }  // loudest sample since the last call, 0 to 1
 
     const AVCodecContext* codec() const { return enc_.get(); }
     std::string title() const { return src_.title(); }
@@ -53,6 +60,8 @@ private:
     std::optional<RingBuffer> ring_;
     AudioTimeline timeline_;
     MicBalance balance_;  // microphones only
+    TrackVolume volume_;
+    PauseClock clock_;
 
     FfPtr<AVCodecContext> enc_;
     FfPtr<AVFrame> frame_;
@@ -64,7 +73,7 @@ private:
     std::wstring openId_, pinnedId_, pinnedName_;
     std::string lastProblem_;
     unsigned seenChanges_ = 0;
-    double nextOpen_ = 0, lastData_ = 0, t0_ = 0;
+    double nextOpen_ = 0, lastData_ = 0;
 
     std::thread thread_;
     std::atomic<double> end_{1e300};

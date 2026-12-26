@@ -5,6 +5,12 @@
 #include <filesystem>
 #include <functional>
 
+// What may change while recording, from any thread, without starting over.
+struct SessionControls {
+    std::atomic<bool> pauseMinimized{false};
+    std::atomic<float> soundVolume{1}, micVolume{1};
+};
+
 struct SessionOptions {
     HWND hwnd = nullptr;
     EncoderConfig video;  // no size = the window's own
@@ -13,6 +19,7 @@ struct SessionOptions {
     int keep = 0;     // seconds to buffer; 0 = record straight to `out`
     int seconds = 0;  // 0 = until stopped
     std::string out;
+    const SessionControls* controls = nullptr;  // only when buffering; must outlive the session
 };
 
 struct BufferUse {
@@ -29,6 +36,10 @@ struct SessionHooks {
     std::function<void(const std::filesystem::path&)> saved;  // on the saving thread; empty = failed
     std::function<void()> ready;                   // buffering has begun
     std::function<void(const BufferUse&)> buffer;  // once a second, on the capture thread; optional
+    std::function<void(bool)> paused;              // the game was minimized or is back; optional
+    // Loudest samples of the PC's sound and the microphone since the last call, 0 to 1,
+    // or -1 without that track. 20 times a second, on the capture thread; optional.
+    std::function<void(float sound, float mic)> levels;
 };
 
 enum class SessionEnd {

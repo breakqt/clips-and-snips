@@ -6,7 +6,7 @@
 
 // What the recorder is doing, for the window to show.
 struct RecorderState {
-    enum Phase { Waiting, Starting, Buffering, Stopping, Interrupted };
+    enum Phase { Waiting, Starting, Buffering, Stopping, Interrupted, Paused };
     Phase phase = Waiting;
     bool manual = false;       // the window was chosen by hand
     HWND hwnd = nullptr;       // the rest is empty while waiting
@@ -14,6 +14,12 @@ struct RecorderState {
     int64_t bufferUsed = 0, bufferSize = 0;  // bytes of video; all of bufferSize is reserved in RAM
     int bufferSeconds = 0, bufferKeep = 0;   // held now, and when full
     bool operator==(const RecorderState&) const = default;
+};
+
+// How loud each track is being recorded: its loudest recent sample, 0 to 1, or -1 if it isn't.
+struct RecorderLevels {
+    float sound = -1, mic = -1;
+    bool operator==(const RecorderLevels&) const = default;
 };
 
 inline constexpr wchar_t kRecorderStateName[] = L"Local\\ClipsAndSnipsRecorder";
@@ -29,6 +35,7 @@ public:
 
     bool ok() const { return block_ != nullptr; }
     void publish(const RecorderState& s);  // one thread only; long texts are cut
+    void publishLevels(const RecorderLevels& l);  // any one thread, as they change all the time
 
 private:
     HANDLE map_ = nullptr;
@@ -37,6 +44,7 @@ private:
 
 // Nothing if no recorder is running, or one of another version.
 std::optional<RecorderState> readRecorder(const wchar_t* name = kRecorderStateName);
+RecorderLevels readLevels(const wchar_t* name = kRecorderStateName);
 
 // The recorder's hidden window. The class name predates the app's name.
 inline constexpr wchar_t kRecorderClass[] = L"ClipperTray";

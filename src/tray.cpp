@@ -9,6 +9,7 @@
 #include "recorder_link.h"
 #include "session.h"
 #include "sleep_watch.h"
+#include "startup.h"
 #include "text.h"
 #include "window_info.h"
 #include <algorithm>
@@ -180,7 +181,7 @@ private:
         RecorderState s;
         if (const auto& t = active_ ? active_ : resume_) {
             s.phase = !active_ ? RecorderState::Interrupted : stop_ ? RecorderState::Stopping
-                      : ready_ ? RecorderState::Buffering : RecorderState::Starting;
+                      : !ready_ ? RecorderState::Starting : paused_ ? RecorderState::Paused : RecorderState::Buffering;
             s.manual = t->manual;
             s.hwnd = t->hwnd;
             s.game = t->game;
@@ -188,7 +189,7 @@ private:
             wchar_t title[256];
             s.title.assign(title, GetWindowTextW(t->hwnd, title, 256));
         }
-        if (s.phase == RecorderState::Buffering) {
+        if (s.phase == RecorderState::Buffering || s.phase == RecorderState::Paused) {
             s.bufferUsed = bufferUsed_;
             s.bufferSize = bufferSize_;
             s.bufferSeconds = bufferSeconds_;
@@ -204,7 +205,7 @@ private:
         shown_ = tip;
         auto n = iconData();
         n.uFlags = NIF_ICON | NIF_TIP | NIF_SHOWTIP;
-        n.hIcon = ready_ ? live_ : idle_;
+        n.hIcon = ready_ && !paused_ ? live_ : idle_;
         wcsncpy_s(n.szTip, tip.c_str(), _TRUNCATE);
         Shell_NotifyIconW(NIM_MODIFY, &n);
     }
@@ -221,7 +222,7 @@ private:
 
     std::wstring status() const {
         if (!active_) return L"waiting for a game";
-        return (ready_ ? L"buffering " : L"starting ") + active_->game;
+        return (!ready_ ? L"starting " : paused_ ? L"paused, minimized: " : L"buffering ") + active_->game;
     }
 
     // ---- settings
@@ -232,13 +233,22 @@ private:
             next = config_->load();
         } catch (const std::exception& e) {
             notify(L"config.json: " + wide(e.what()) + (first ? L". Using the defaults." : L". Keeping the previous settings."));
-            if (!first) return;
+            if (first) apply(std::move(next), first);
+            return;  // a broken file doesn't say whether to start with Windows
         }
         apply(std::move(next), first);
+        try {
+            setStartup(cfg_.startWithWindows);  // also after this folder was moved
+        } catch (const std::exception& e) {
+            notify(L"Start with Windows: " + wide(e.what()));
+        }
     }
 
     void apply(Config next, bool first) {
         const Config old = std::exchange(cfg_, std::move(next));
+        controls_.pauseMinimized = cfg_.pauseWhenMinimized;
+        controls_.soundVolume = float(cfg_.soundVolume) / 100;
+        controls_.micVolume = float(cfg_.microphoneVolume) / 100;
         if (first || old.hotkey != cfg_.hotkey) registerHotkey();
         if (first || old.clipFolder != cfg_.clipFolder) {
             {
@@ -363,7 +373,7 @@ private:
         active_ = t;
         resume_.reset();
         setGame(t.game);
-        stop_ = ready_ = saveWanted_ = false;
+        stop_ = ready_ = paused_ = saveWanted_ = false;
         bufferUsed_ = bufferSize_ = 0;
         bufferSeconds_ = bufferKeep_ = 0;
         log("recording " + utf8(t.game) + " (" + utf8(t.path) + "), " + std::to_string(t.size.cx) + "x" +
@@ -381,6 +391,7 @@ private:
         opt.audio = cfg_.audio;
         opt.mic = cfg_.microphone;
         opt.keep = cfg_.bufferSeconds;
+        opt.controls = &controls_;
 
         // One clip is written at a time, so these two callbacks can share it.
         auto clip = std::make_shared<SavedClip>();
@@ -415,6 +426,11 @@ private:
             bufferSeconds_ = b.seconds;
             bufferKeep_ = b.keep;
         };
+        hooks.paused = [this](bool paused) {
+            paused_ = paused;
+            PostMessageW(wnd_, WM_READY, 0, 0);
+        };
+        hooks.levels = [this](float sound, float mic) { link_.publishLevels({sound, mic}); };
         worker_ = std::thread([this, opt, hooks] {
             std::string error;
             SessionEnd how = SessionEnd::Done;
@@ -427,6 +443,7 @@ private:
                 error = e.what();
             }
             ready_ = false;
+            link_.publishLevels({});
             auto* text = new std::string(error);
             if (!PostMessageW(wnd_, WM_ENDED, WPARAM(how), LPARAM(text))) delete text;
         });
@@ -801,7 +818,8 @@ private:
     std::deque<double> interruptions_;
     HPOWERNOTIFY power_ = nullptr;
     std::thread worker_;
-    std::atomic<bool> stop_{false}, ready_{false}, saveWanted_{false};
+    std::atomic<bool> stop_{false}, ready_{false}, paused_{false}, saveWanted_{false};
+    SessionControls controls_;
     std::atomic<int64_t> bufferUsed_{0}, bufferSize_{0};
     std::atomic<int> bufferSeconds_{0}, bufferKeep_{0};
     RecorderPublisher link_;

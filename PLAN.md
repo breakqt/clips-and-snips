@@ -148,7 +148,11 @@ Agreed 2026-12-26, from your mockup. `config.json` stays as the storage; the win
 - [x] **P5: Short tray menu.** Status, Save clip, Star last clip, Open Clips and Snips, Exit. Only after P3 and P4 have replaced everything it drops.
   *Built 2026-12-26:* checked in the code that the Settings tab covers everything dropped: clip folder, rename / reassign, ignore and stop ignoring, target window, storage limit and save sound. "Edit config.json" had no replacement, so the Settings tab now has that button at the bottom. It also works when the file is broken and everything else there is disabled. The tray's own rename dialog is gone.
   Release builds and all 7 headless tests pass, but none of them covers the tray or the window. Not tested: the menu on screen, its five items, and the new button.
-- [ ] **P6: New features.** Start with Windows, pause when the game is minimized, volume sliders and level meters.
+- [x] **P6: New features.** Start with Windows, pause when the game is minimized, volume sliders and level meters.
+  *Built 2026-12-26:* a General card in Settings has the two switches, both off by default. Start with Windows is a `Run` entry in the registry for this user. The recorder checks it at each start, so it follows a moved folder, and turning it off leaves another copy's entry alone. The window says so if Task Manager has the entry switched off.
+  A pause cuts the time out of picture and sound alike. The buffer is kept, saving still works, and a clip goes straight from before the pause to after it. The tray and the window show "paused".
+  The Sound card has a volume (0 to 200%) and a level meter for the PC's sound and the microphone. The volume is recorded into the clip, applies within a second and doesn't start the buffer over. Above 100%, loud parts are softened instead of clipped. The meters show the level after the volume, about 20 times a second, through the same shared memory that the window can only read.
+  Release builds and all 7 headless tests pass, now including the new settings, the startup entry (under a test key), levels in the shared memory, volume, and pausing a track without a sound device. Not tested, as no window was opened: how the cards look, a real sign-in, pausing with a real game, and the sliders and meters with real sound.
 
 Where it differs from the mockup:
 - *Audio:* a System / Game only / Off picker plus the microphone, not three tracks. Recording both would double the game's sound.
@@ -172,7 +176,7 @@ Where it differs from the mockup:
 
 Brown is only 2.7 against panels, so a brown control there also gets a mauve border. Brown is never used for text.
 
-Files for M1: `CMakeLists.txt`, `src/main.cpp`, `src/capture_wgc.*`, `src/capture_dda.*`, `src/capture_switch.*`, `src/converter.*`, `src/encoder.*`, `src/muxer.*`. M3 added `src/audio_*`. M4 added `src/tray.cpp`, `game_detect`, `clip_library`, `config`, `chime` and `session` (the recording loop, out of `main.cpp`). M5 added `browser_ui`, `player`, `thumbnails`, `media_file` and `exporter`, and Dear ImGui 1.93.1 in `third_party/imgui`. M6 added `sized_export`. M7 added `displays`, `pointer`, `sleep_watch.h` and `shaders.hlsl`. P4 added `recorder_link` and `app_icon`.
+Files for M1: `CMakeLists.txt`, `src/main.cpp`, `src/capture_wgc.*`, `src/capture_dda.*`, `src/capture_switch.*`, `src/converter.*`, `src/encoder.*`, `src/muxer.*`. M3 added `src/audio_*`. M4 added `src/tray.cpp`, `game_detect`, `clip_library`, `config`, `chime` and `session` (the recording loop, out of `main.cpp`). M5 added `browser_ui`, `player`, `thumbnails`, `media_file` and `exporter`, and Dear ImGui 1.93.1 in `third_party/imgui`. M6 added `sized_export`. M7 added `displays`, `pointer`, `sleep_watch.h` and `shaders.hlsl`. P4 added `recorder_link` and `app_icon`. P6 added `startup`, `pause_clock.h` and `track_volume.h`.
 
 ## Verification
 - **Files:** `ffprobe` checks codec, resolution, frame timing, track count and size.

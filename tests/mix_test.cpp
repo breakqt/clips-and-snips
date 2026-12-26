@@ -1,5 +1,9 @@
 // Two AAC tracks mixed into one: both are heard, and at the right time.
+// Also the volume of a track, and its place on the clock around a pause.
 #include "../src/audio_mix.h"
+#include "../src/audio_track.h"
+#include "../src/pause_clock.h"
+#include "../src/track_volume.h"
 #include <cmath>
 #include <cstdio>
 
@@ -86,7 +90,103 @@ static double onset(const std::vector<float>& s, double from, float over) {
     return -1;
 }
 
+static void volume() {
+    TrackVolume v;
+    const auto play = [&](float s, int n) {
+        float l = 0, r = 0, step = 0;
+        for (int i = 0; i < n; ++i) {
+            const float before = l;
+            l = s;
+            r = -s;
+            v.process(l, r);
+            if (i) step = std::max(step, std::abs(l - before));
+        }
+        v.publish();
+        return std::pair(l, step);
+    };
+    CHECK(play(0.5f, 10).first == 0.5f && v.takePeak() == 0.5f && v.takePeak() == 0);
+    play(0.7f, 10);
+    play(0.1f, 10);
+    CHECK(v.takePeak() == 0.7f);  // the loudest of all the blocks since the last look
+    v.set(0.5f);
+    const auto [quiet, step] = play(0.8f, 480);
+    CHECK(std::abs(quiet - 0.4f) < 1e-3f && step < 0.01f);  // no jump, so no click
+    v.set(0);
+    play(1, 480);
+    v.takePeak();
+    CHECK(play(1, 480).first == 0 && v.takePeak() == 0);
+    v.set(2);
+    play(0.2f, 960);
+    CHECK(std::abs(play(0.2f, 1).first - 0.4f) < 1e-3f);
+    const float loud = play(0.9f, 1).first;
+    CHECK(loud > 0.9f && loud <= 1);  // bent, not clipped
+    TrackVolume muted;
+    muted.set(0);
+    float l = 1, r = 1;
+    muted.process(l, r);
+    CHECK(l == 0 && r == 0);  // from the very first sample
+}
+
+static void pauses() {
+    const auto isAt = [](std::optional<double> a, double b) { return a && std::abs(*a - b) < 1e-9; };
+    PauseClock c;
+    c.start(100);
+    CHECK(isAt(c.at(103), 3) && isAt(c.at(99), -1) && isAt(c.elapsed(103), 3));
+    c.resume(104);  // not paused, so nothing happens
+    CHECK(isAt(c.at(105), 5));
+    c.pause(110);
+    c.pause(111);
+    CHECK(isAt(c.at(109.9), 9.9) && !c.at(110) && !c.at(5000) && isAt(c.elapsed(5000), 10));
+    c.resume(170);
+    CHECK(isAt(c.at(109.9), 9.9));  // sound that arrives late
+    CHECK(!c.at(169.9) && isAt(c.at(170), 10) && isAt(c.at(171), 11) && isAt(c.elapsed(150), 10));
+    c.pause(180);
+    c.resume(200);
+    CHECK(isAt(c.at(179), 19) && !c.at(190) && isAt(c.at(205), 25) && isAt(c.elapsed(205), 25));
+}
+
+// A PC without sound devices, so the track records silence and this needs no hardware.
+struct NoDevices : AudioDevices {
+    unsigned changes() const override { return 0; }
+    AudioDevice defaultDevice(EDataFlow) const override { return {}; }
+    std::vector<AudioDevice> microphones() const override { return {}; }
+};
+
+static void pausedTrack() {
+    const NoDevices none;
+    AudioTrack t({AudioSource::System}, none, 192000, [](const std::string&) {});
+    t.keep(30);
+    const double t0 = nowSec();
+    t.start(t0);
+    Sleep(600);
+    const double from = nowSec();
+    t.pause(from);
+    Sleep(1000);
+    CHECK(double(t.reached()) / kRate <= from - t0 + 0.03);  // stands still
+    const double to = nowSec();
+    t.resume(to);
+    Sleep(600);
+    const double again = nowSec(), length = from - t0 + again - to;
+    t.pause(again);
+    t.stop(length + 0.02);  // the video is up to a frame ahead; this must not wait forever
+    CHECK(nowSec() - again < 1);
+    PacketView p;
+    int64_t want = INT64_MIN;
+    CHECK(t.ring().beginRead());
+    while (t.ring().next(p)) {
+        CHECK(want == INT64_MIN || p.pts == want);  // no gap where the pause was
+        want = p.pts + p.duration;
+    }
+    t.ring().endRead();
+    printf("paused track ends at %.3f s, expected %.3f\n", double(want) / kRate, length);
+    CHECK(double(want) / kRate >= length && double(want) / kRate < length + 0.1);
+}
+
 int main() {
+    winrt::init_apartment();
+    volume();
+    pauses();
+    pausedTrack();
     auto game = encoder(192000), mic = encoder(128000);
     std::vector<MixInput> in;
     in.push_back(beep(game.get(), 500, 0.5, 0.4f, 100));

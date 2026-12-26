@@ -67,6 +67,10 @@ Config Config::parse(const std::string& json) {
     read(o, L"exportLimitMB", c.exportLimitMB, 1, 4000);
     read(o, L"exportCodec", c.exportCodec);
     read(o, L"saveSound", c.saveSound);
+    read(o, L"soundVolume", c.soundVolume, 0, 200);
+    read(o, L"microphoneVolume", c.microphoneVolume, 0, 200);
+    read(o, L"pauseWhenMinimized", c.pauseWhenMinimized);
+    read(o, L"startWithWindows", c.startWithWindows);
     Hotkey::parse(c.hotkey);
     oneOf(L"capture", c.capture, {L"auto", L"wgc", L"dda"});
     oneOf(L"audio", c.audio, {L"system", L"game", L"none"});
@@ -111,6 +115,10 @@ std::string Config::json() const {
     s += "  \"exportLimitMB\": " + num(exportLimitMB) + ",\n";
     s += "  \"exportCodec\": " + jsonText(exportCodec) + ",\n";
     s += std::string("  \"saveSound\": ") + (saveSound ? "true" : "false") + ",\n";
+    s += "  \"soundVolume\": " + num(soundVolume) + ",\n";
+    s += "  \"microphoneVolume\": " + num(microphoneVolume) + ",\n";
+    s += std::string("  \"pauseWhenMinimized\": ") + (pauseWhenMinimized ? "true" : "false") + ",\n";
+    s += std::string("  \"startWithWindows\": ") + (startWithWindows ? "true" : "false") + ",\n";
     s += "  \"apps\": [";
     for (size_t i = 0; i < apps.size(); ++i) {
         s += (i ? ",\n    { " : "\n    { ") + ("\"exe\": " + jsonText(apps[i].exe));

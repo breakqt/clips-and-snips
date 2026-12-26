@@ -5,6 +5,7 @@
 #include "../src/config.h"
 #include "../src/game_detect.h"
 #include "../src/recorder_link.h"
+#include "../src/startup.h"
 #include "../src/text.h"
 #include <algorithm>
 #include <atomic>
@@ -34,13 +35,24 @@ static void config() {
     CHECK(back.clipFolder == c.clipFolder && back.apps == c.apps && back.storageLimitGB == 0.5 && back.exportLimitMB == 9.5 && back.exportCodec == L"av1");
     CHECK(Config::parse("{}").exportLimitMB == 20 && Config::parse("{}").exportCodec == L"h264");
     CHECK(back.recordCodec == L"av1" && Config::parse("{}").recordCodec == L"h264" && !back.recordsLike(Config()));
-    CHECK(back.storageLimitBytes() == 512LL * 1024 * 1024);
+    // These four change nothing about a recording, so its buffer is kept.
+    Config live;
+    live.soundVolume = 0;
+    live.microphoneVolume = 150;
+    live.pauseWhenMinimized = live.startWithWindows = true;
+    const Config liveBack = Config::parse(live.json());
+    CHECK(liveBack.soundVolume == 0 && liveBack.microphoneVolume == 150 && liveBack.pauseWhenMinimized && liveBack.startWithWindows);
+    CHECK(liveBack.recordsLike(Config()));
+    const Config fresh = Config::parse("{}");
+    CHECK(fresh.soundVolume == 100 && fresh.microphoneVolume == 100 && !fresh.pauseWhenMinimized && !fresh.startWithWindows);
+    CHECK(back.storageLimitBytes() ==512LL * 1024 * 1024);
     CHECK(Config::parse("{}").storageLimitGB == 0);  // never deletes unless asked
     CHECK(back.rule(L"c:\\games\\a\\A.EXE")->name == L"Pok\u00e9mon");
     CHECK(back.rule(L"D:\\x\\B.exe")->ignore);
     CHECK(!back.rule(L"D:\\x\\a.exe"));
     CHECK(back.ignores(L"D:\\x\\B.exe") && !back.ignores(L"C:\\games\\a\\a.exe") && !back.ignores(L"D:\\x\\a.exe"));
-    for (const char* bad : {"", "{", "{\"fps\": 0}", "{\"fps\": \"60\"}", "{\"storageLimitGB\": -1}", "{\"hotkey\": \"S\"}",
+    for (const char* bad : {"", "{", "{\"fps\": 0}", "{\"fps\": \"60\"}", "{\"soundVolume\": 201}", "{\"microphoneVolume\": -1}", "{\"startWithWindows\": 1}",
+                           "{\"storageLimitGB\": -1}", "{\"hotkey\": \"S\"}",
                             "{\"audio\": \"all\"}", "{\"recordCodec\": \"vp9\"}", "{\"apps\": [{\"exe\": \"a.exe\"}]}", "{\"clipFolder\": \"D:\\Clips\"}"}) {
         bool threw = false;
         try { Config::parse(bad); } catch (const std::exception&) { threw = true; }
@@ -231,6 +243,9 @@ static void recorderLink() {
         RecorderState s{RecorderState::Buffering, true, HWND(0x1234), L"Pok\u00e9mon", L"C:\\a.exe", L"Title", 5LL << 30, 6LL << 30, 42, 60};
         link.publish(s);
         CHECK(readRecorder(name.c_str()) == s);
+        CHECK(readLevels(name.c_str()) == RecorderLevels());  // no track yet
+        link.publishLevels({0.5f, 0});
+        CHECK((readLevels(name.c_str()) == RecorderLevels{0.5f, 0}) && readRecorder(name.c_str()) == s);
         link.publish({});  // nothing is left of the longer texts
         CHECK(readRecorder(name.c_str()) == RecorderState());
         s.game = std::wstring(126, L'x') + L"\U0001F3AE!";  // the cut would fall inside the emoji
@@ -259,6 +274,30 @@ static void recorderLink() {
         CHECK(read > 1000 && torn == 0);
     }
     CHECK(!readRecorder(name.c_str()));  // the recorder ended
+    CHECK(readLevels(name.c_str()) == RecorderLevels());
+}
+
+// In a key of its own, so nothing here really starts with Windows.
+static void startup() {
+    const std::wstring key = L"Software\\ClipsAndSnipsTest" + std::to_wstring(GetCurrentProcessId());
+    const auto entry = [&] {
+        wchar_t v[300] = L"";
+        DWORD size = sizeof v;
+        RegGetValueW(HKEY_CURRENT_USER, key.c_str(), L"ClipsAndSnips", RRF_RT_REG_SZ, nullptr, v, &size);
+        return std::wstring(v);
+    };
+    const std::wstring a = L"C:\\My apps\\ClipsAndSnips.exe", b = L"D:\\ClipsAndSnips.exe";
+    setStartup(false, a, key.c_str());  // nothing to remove
+    CHECK(entry().empty());
+    setStartup(true, a, key.c_str());
+    CHECK(entry() == L"\"" + a + L"\"");
+    setStartup(false, b, key.c_str());  // another copy's entry stays
+    CHECK(entry() == L"\"" + a + L"\"");
+    setStartup(true, b, key.c_str());  // the folder was moved
+    CHECK(entry() == L"\"" + b + L"\"");
+    setStartup(false, b, key.c_str());
+    CHECK(entry().empty());
+    RegDeleteTreeW(HKEY_CURRENT_USER, key.c_str());
 }
 
 static void icons() {
@@ -289,6 +328,7 @@ int wmain(int argc, wchar_t** argv) {
         library(tmp / L"clips");
         defaultFolder(tmp / L"videos");
         recorderLink();
+        startup();
         icons();
     } catch (const std::exception& e) {
         printf("FAILED: %s\n", e.what());
