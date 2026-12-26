@@ -321,14 +321,18 @@ private:
         UnregisterHotKey(wnd_, kHotkeyId);
         rawHotkey_.set({});
         const Hotkey hk = Hotkey::parse(cfg_.hotkey);
-        if (!RegisterHotKey(wnd_, kHotkeyId, hk.mods | MOD_NOREPEAT, hk.vk)) {
-            notify(L"Another program already uses " + cfg_.hotkey + L". Choose another hotkey in config.json.");
-            return;
-        }
-        // A game can switch off other programs' hotkeys while it is in front. Raw input still arrives.
+        const bool registered = RegisterHotKey(wnd_, kHotkeyId, hk.mods | MOD_NOREPEAT, hk.vk);
+        if (!registered) log("hotkey: not registered, error " + std::to_string(GetLastError()));
+        // Raw input still arrives when another program owns the hotkey, or when a game
+        // switches off other programs' hotkeys while it is in front.
         const RAWINPUTDEVICE keyboard{0x01, 0x06, RIDEV_INPUTSINK, wnd_};
-        if (RegisterRawInputDevices(&keyboard, 1, sizeof keyboard)) rawHotkey_.set(hk);
+        const bool raw = RegisterRawInputDevices(&keyboard, 1, sizeof keyboard);
+        if (raw) rawHotkey_.set(hk);
         else log("hotkey: no raw input, error " + std::to_string(GetLastError()));
+        if (!registered)
+            notify(L"Another program already uses " + cfg_.hotkey +
+                   (raw ? L". Clipper still saves clips with it, but the other program may react too."
+                        : L". Choose another hotkey in config.json."));
     }
 
     void onRawInput(HRAWINPUT input) {
