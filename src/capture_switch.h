@@ -23,6 +23,7 @@ public:
     bool minimized() const { return IsIconic(hwnd_) != FALSE; }
     int switches() const { return switches_; }
     int ddaLosses() const { return totalLosses_; }
+    double colorSec = 0, switchSec = 0;  // temporary diagnostics; the caller resets them
 
 private:
     bool screenIsOnlyGame();

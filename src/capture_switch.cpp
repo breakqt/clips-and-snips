@@ -143,12 +143,12 @@ void CaptureSwitch::onDdaLoss(double now) {
 }
 
 bool CaptureSwitch::tickDda(Converter& conv, double now) {
-    wgc_.stop();
+    timed(switchSec, [&] { wgc_.stop(); });
     const HMONITOR mon = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
-    if (dda_.running() && mon != ddaMon_) dda_.stop();
+    if (dda_.running() && mon != ddaMon_) timed(switchSec, [&] { dda_.stop(); });
     if (!dda_.running()) {
         if (now < ddaRetryAt_) return false;
-        const HRESULT hr = dda_.start(mon, color_.hdr);
+        const HRESULT hr = timed(switchSec, [&] { return dda_.start(mon, color_.hdr); });
         ddaMon_ = mon;
         if (hr == DXGI_ERROR_NOT_FOUND || hr == DXGI_ERROR_UNSUPPORTED) {
             const auto owner = displays_.adapterFor(mon);
@@ -186,10 +186,10 @@ bool CaptureSwitch::tickDda(Converter& conv, double now) {
 }
 
 bool CaptureSwitch::tickWgc(Converter& conv, double now) {
-    dda_.stop();
+    timed(switchSec, [&] { dda_.stop(); });
     if (!wgc_.running()) {
         if (now < wgcRetryAt_) return false;
-        if (!wgc_.start(hwnd_, color_.hdr)) {
+        if (!timed(switchSec, [&] { return wgc_.start(hwnd_, color_.hdr); })) {
             wgcRetryAt_ = now + 0.5;
             return false;
         }
@@ -198,7 +198,7 @@ bool CaptureSwitch::tickWgc(Converter& conv, double now) {
     SourceFrame f;
     switch (wgc_.poll(f)) {
     case Poll::Lost:
-        wgc_.stop();
+        timed(switchSec, [&] { wgc_.stop(); });
         wgcRetryAt_ = now + 0.5;
         return false;
     case Poll::None:
@@ -214,7 +214,7 @@ bool CaptureSwitch::tickWgc(Converter& conv, double now) {
 bool CaptureSwitch::tick(Converter& conv) {
     const double now = nowSec();
     if (!followWindow(now)) return false;
-    updateColor(now);
+    timed(colorSec, [&] { updateColor(now); });
     if (mode_ == CaptureMode::Wgc) return tickWgc(conv, now);
 
     const bool steady = gate_.update(screenIsOnlyGame(), now);

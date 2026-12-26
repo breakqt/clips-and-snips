@@ -37,8 +37,44 @@ static void logBuffer(const RingBuffer& ring, int fps, const Encoder::Log& log) 
     log(buf);
 }
 
+// Temporary diagnostics.
+static void logWorkingSet(const char* when, const Encoder::Log& log) {
+    SIZE_T min = 0, max = 0;
+    DWORD flags = 0;
+    char buf[160];
+    if (GetProcessWorkingSetSizeEx(GetCurrentProcess(), &min, &max, &flags))
+        snprintf(buf, sizeof buf, "working set limits at session %s: min %zu KB, max %zu KB, flags 0x%lX", when,
+                 size_t(min) >> 10, size_t(max) >> 10, flags);
+    else
+        snprintf(buf, sizeof buf, "working set limits at session %s: error %lu", when, GetLastError());
+    log(buf);
+}
+
+static void logSlowTick(double total, double color, double swtch, double send, const Encoder::Log& log) {
+    if (total <= 0.008) return;
+    std::string parts;
+    const auto add = [&](const char* name, double sec) {
+        if (sec <= 0) return;
+        char buf[40];
+        snprintf(buf, sizeof buf, "%s%s=%.1f", parts.empty() ? "" : ", ", name, 1000 * sec);
+        parts += buf;
+    };
+    add("color", color);
+    add("switch", swtch);
+    add("send", send);
+    char buf[160];
+    snprintf(buf, sizeof buf, "slow tick: %.1f ms (%s)", 1000 * total, parts.c_str());
+    log(buf);
+}
+
 SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, const std::atomic<bool>& stop) {
     const auto& log = hooks.log;
+    // Declared first, so the end is logged after every ring is gone, however the session ends.
+    struct WorkingSetLog {
+        const Encoder::Log& log;
+        ~WorkingSetLog() { logWorkingSet("end", log); }
+    } workingSetLog{log};
+    logWorkingSet("start", log);
     const HWND hwnd = opt.hwnd;
     const int keep = opt.keep, seconds = opt.seconds;
     const bool replay = keep > 0;
@@ -169,6 +205,7 @@ SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, cons
     SleepWatch clock;
     while (!stop && !cap.ended() && (seconds == 0 || tick < int64_t(seconds) * cfg.fps)) {
         const double begin = nowSec();
+        cap.colorSec = cap.switchSec = enc->sendSec = 0;
         // Hours of nothing in the buffer would end up in the next clip.
         if (clock.slept(begin, awakeSec()) || std::any_of(tracks.begin(), tracks.end(), [](auto& t) { return t->slept(); })) {
             interrupted("the PC was asleep");
@@ -217,6 +254,7 @@ SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, cons
         const double end = nowSec();
         work += end - begin;
         worst = std::max(worst, end - begin);
+        logSlowTick(end - begin, cap.colorSec, cap.switchSec, enc->sendSec, log);
         const int64_t due = int64_t((end - t0) * cfg.fps) + 1;
         missed += due - (tick + 1) > 0 ? due - (tick + 1) : 0;
         tick = std::max(tick + 1, due);

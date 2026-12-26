@@ -28,6 +28,7 @@ public:
     int width() const { return ctx_->width; }
     int height() const { return ctx_->height; }
     const std::string& description() const { return desc_; }
+    double sendSec = 0;  // temporary diagnostics; the caller resets it
 
 private:
     struct Candidate {

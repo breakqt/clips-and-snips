@@ -212,10 +212,11 @@ void Encoder::send(AVFrame* f, const Sink& sink) {
             av_packet_unref(pkt_.get());
         }
     };
-    int r = avcodec_send_frame(ctx_.get(), f);
+    const auto sendFrame = [&] { return avcodec_send_frame(ctx_.get(), f); };
+    int r = timed(sendSec, sendFrame);
     for (int tries = 0; r == AVERROR(EAGAIN) && tries < 200; ++tries) {
         drain();
-        r = avcodec_send_frame(ctx_.get(), f);
+        r = timed(sendSec, sendFrame);
         if (r == AVERROR(EAGAIN)) Sleep(1);
     }
     ffcheck(r, "send frame");
