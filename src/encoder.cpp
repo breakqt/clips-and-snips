@@ -51,6 +51,29 @@ std::vector<Encoder::Candidate> Encoder::candidates(ID3D11Device* dev, const Enc
     return out;
 }
 
+// What FFmpeg holds for each AMF option after opening. It only passes set options to AMF, so
+// "unset" means the driver picks the value; FFmpeg can't tell us which.
+static std::string amfOptions(const AVCodecContext* x) {
+    std::string out;
+    for (const char* name : {"usage", "quality", "rc", "preanalysis", "preencode", "vbaq", "aq_mode",
+                             "max_b_frames", "bf", "latency", "async_depth"}) {
+        const AVOption* opt = av_opt_find(x->priv_data, name, nullptr, 0, 0);
+        int64_t v;
+        if (!opt || av_opt_get_int(x->priv_data, name, 0, &v) < 0) continue;  // differs per codec
+        std::string text = v == -1 ? "unset" : std::to_string(v);
+        // The numbers mean different things per codec, so prefer FFmpeg's name for them.
+        for (const AVOption* k = nullptr; v != -1 && opt->unit && (k = av_opt_next(x->priv_data, k));)
+            if (k->type == AV_OPT_TYPE_CONST && k->unit && !strcmp(k->unit, opt->unit) && k->default_val.i64 == v) {
+                text = k->name;
+                break;
+            }
+        // FFmpeg 9.1's av1_amf gives AMF the requested mode, then sets its own copy to cbr.
+        if (x->codec_id == AV_CODEC_ID_AV1 && !strcmp(name, "rc")) text += " (FFmpeg's copy; AMF was given the requested mode)";
+        out += (out.empty() ? "" : ", ") + std::string(name) + "=" + text;
+    }
+    return out;
+}
+
 Encoder::Encoder(ID3D11Device* dev, const EncoderConfig& cfg, const Candidate& c) : gpuFrames_(c.gpuFrames) {
     dev_.copy_from(dev);
     dev_->GetImmediateContext(d3dCtx_.put());
@@ -252,6 +275,7 @@ std::unique_ptr<Encoder> Encoder::open(ID3D11Device* dev, const EncoderConfig& c
             // A flushed encoder can't be reused, so open a clean one.
             std::unique_ptr<Encoder> e(new Encoder(dev, cfg, c));
             log("encoder: " + e->desc_);
+            if (has(c.codec, "amf")) log("AMF options: " + amfOptions(e->codec()));
             return e;
         } catch (const std::exception& ex) {
             log("encoder " + c.codec + " rejected: " + ex.what());
