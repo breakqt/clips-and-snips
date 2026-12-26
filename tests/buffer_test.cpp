@@ -3,6 +3,7 @@
 #include "../src/ring_buffer.h"
 #include <atomic>
 #include <cstdio>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -190,6 +191,30 @@ static void lockLimit() {
     CHECK(c.front().key && c.size() >= 600 && c.size() < 660);
 }
 
+// Overlapping blocks freed oldest first must leave the process' limits as they were.
+static void limitRestored() {
+    struct Limits {
+        SIZE_T min = 0, max = 0;
+        DWORD flags = 0;
+        bool operator==(const Limits&) const = default;
+    };
+    const auto limits = [] {
+        Limits l;
+        CHECK(GetProcessWorkingSetSizeEx(GetCurrentProcess(), &l.min, &l.max, &l.flags));
+        return l;
+    };
+    const Limits before = limits();
+    for (int i = 0; i < 3; ++i) {
+        std::optional<LockedMemory> a(std::in_place, 32 * kMB), b(std::in_place, 16 * kMB);
+        CHECK(limits().min >= before.min + 48 * kMB);
+        a.reset();
+        CHECK(limits().min >= before.min + 16 * kMB);  // b still needs its share
+        CHECK(limits().min < before.min + 80 * kMB);   // a's share is gone
+        b.reset();
+        CHECK(limits() == before);
+    }
+}
+
 int main() {
     timeEviction();
     fullEviction();
@@ -199,6 +224,7 @@ int main() {
     concurrentReads();
     hotkeys();
     lockLimit();
+    limitRestored();
     puts(g_failed ? "FAILED" : "all buffer tests passed");
     return g_failed != 0;
 }

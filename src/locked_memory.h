@@ -22,7 +22,6 @@ public:
 private:
     uint8_t* data_ = nullptr;
     size_t size_ = 0, locked_ = 0;
-    SIZE_T oldMin_ = 0, oldMax_ = 0;
-    DWORD oldFlags_ = 0, lockError_ = 0;
-    bool raised_ = false;
+    SIZE_T raised_ = 0;  // what this block added to the process' working set limit
+    DWORD lockError_ = 0;
 };
