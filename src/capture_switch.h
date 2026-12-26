@@ -14,7 +14,8 @@ enum class CaptureMode { Auto, Wgc, Dda };
 class CaptureSwitch {
 public:
     using Log = std::function<void(const std::string&)>;
-    CaptureSwitch(ID3D11Device* dev, HWND hwnd, CaptureMode mode, Log log);
+    // `notice` gets the few problems the user should hear about right away.
+    CaptureSwitch(ID3D11Device* dev, HWND hwnd, CaptureMode mode, Log log, Log notice = {});
 
     // Feeds the newest picture into conv. False means "repeat the last one".
     bool tick(Converter& conv);
@@ -32,6 +33,7 @@ private:
     bool tickDda(Converter& conv, double now);
     bool tickWgc(Converter& conv, double now);
     void onDdaLoss(double now);
+    void onWgcFail(double now);
     void setActive(const char* name);
 
     WgcCapture wgc_;
@@ -39,7 +41,7 @@ private:
     HWND hwnd_;
     DWORD pid_ = 0;
     CaptureMode mode_;
-    Log log_;
+    Log log_, notice_;
     Displays displays_;
     LUID gpu_{};
     DisplayColor color_;
@@ -49,6 +51,6 @@ private:
     FullscreenGate gate_;
     double goneSince_ = 0, nextFind_ = 0;
     double ddaRetryAt_ = 0, ddaBannedUntil_ = 0, wgcRetryAt_ = 0, blockedSince_ = 0, colorAt_ = 0;
-    int switches_ = 0, totalLosses_ = 0;
+    int switches_ = 0, totalLosses_ = 0, wgcFails_ = 0;
     bool ended_ = false, otherGpu_ = false;
 };

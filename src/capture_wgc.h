@@ -13,6 +13,7 @@ public:
     void stop();
     bool running() const { return session_ != nullptr; }
     Poll poll(SourceFrame& out);
+    const std::string& whyNot() const { return whyNot_; }  // after start() failed or poll() said Lost
 
 private:
     winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice rtDev_{nullptr};
@@ -24,4 +25,5 @@ private:
     winrt::Windows::Graphics::DirectX::DirectXPixelFormat format_{};
     com_ptr<ID3D11Texture2D> tex_;
     HWND hwnd_ = nullptr;
+    std::string whyNot_;
 };

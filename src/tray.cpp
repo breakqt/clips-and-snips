@@ -30,6 +30,7 @@ static constexpr UINT WM_SAVED = WM_APP + 2;    // lParam: SavedClip*
 static constexpr UINT WM_ENDED = WM_APP + 3;    // wParam: SessionEnd, lParam: std::string*, empty = no error
 static constexpr UINT WM_READY = WM_APP + 4;
 static constexpr UINT WM_FALLBACK = WM_APP + 5; // clips go to the Videos folder instead
+static constexpr UINT WM_NOTICE = WM_APP + 6;   // lParam: std::string*
 static constexpr int kHotkeyId = 1;
 static constexpr SIZE kSmallest{640, 360};      // smaller windows are splash screens and dialogs
 static constexpr double kRetryAfter = 30;
@@ -431,6 +432,10 @@ private:
         clip->exe = t.path;
         SessionHooks hooks;
         hooks.log = [this](const std::string& s) { log(s); };
+        hooks.notice = [this](const std::string& s) {
+            auto* text = new std::string(s);
+            if (!PostMessageW(wnd_, WM_NOTICE, 0, LPARAM(text))) delete text;
+        };
         hooks.takeSave = [this] { return saveWanted_.exchange(false); };
         hooks.newClip = [this, clip] {
             clip->root = usableRoot();
@@ -832,6 +837,9 @@ private:
             return 0;
         case WM_READY:
             updateIcon();
+            return 0;
+        case WM_NOTICE:
+            notify(wide(*std::unique_ptr<std::string>(reinterpret_cast<std::string*>(l))));
             return 0;
         case WM_FALLBACK:
             notify(L"The clip folder in config.json isn't available. Clips go to Videos\\Clipper until it is.");

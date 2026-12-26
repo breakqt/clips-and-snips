@@ -6,6 +6,7 @@ static constexpr double kLossWindow = 10.0;  // this many losses in this window 
 static constexpr size_t kLossLimit = 15;
 static constexpr double kBan = 30.0;
 static constexpr double kWindowGone = 5.0;
+static constexpr int kWgcFailLimit = 10;  // about 5 s of retries
 
 static DWORD pidOf(HWND h) {
     DWORD p = 0;
@@ -13,8 +14,9 @@ static DWORD pidOf(HWND h) {
     return p;
 }
 
-CaptureSwitch::CaptureSwitch(ID3D11Device* dev, HWND hwnd, CaptureMode mode, Log log)
-    : wgc_(dev), dda_(dev), hwnd_(hwnd), pid_(pidOf(hwnd)), mode_(mode), log_(std::move(log)) {
+CaptureSwitch::CaptureSwitch(ID3D11Device* dev, HWND hwnd, CaptureMode mode, Log log, Log notice)
+    : wgc_(dev), dda_(dev), hwnd_(hwnd), pid_(pidOf(hwnd)), mode_(mode), log_(std::move(log)),
+      notice_(std::move(notice)) {
     com_ptr<ID3D11Device> d;
     d.copy_from(dev);
     com_ptr<IDXGIAdapter> a;
@@ -98,6 +100,7 @@ bool CaptureSwitch::followWindow(double now) {
         if (f.best) {
             hwnd_ = f.best;
             goneSince_ = wgcRetryAt_ = 0;
+            wgcFails_ = 0;
             gate_.reset();
             log_("following the new game window");
             return true;
@@ -137,6 +140,9 @@ void CaptureSwitch::onDdaLoss(double now) {
         losses_.clear();
         log_("WARNING: Windows keeps revoking fullscreen capture. Pausing it for 30 s; "
              "the video will freeze unless the game runs borderless.");
+        if (notice_)
+            notice_("Windows keeps revoking fullscreen capture, so it is paused for 30 s. "
+                    "The video will freeze unless the game runs borderless.");
         return;
     }
     ddaRetryAt_ = now + (losses_.size() < 5 ? 0.05 : 0.5);
@@ -185,12 +191,24 @@ bool CaptureSwitch::tickDda(Converter& conv, double now) {
     return conv.setInput(f);
 }
 
+// Counts until a picture arrives, so a capture that starts but dies at once is reported too.
+void CaptureSwitch::onWgcFail(double now) {
+    wgcRetryAt_ = now + 0.5;
+    ++wgcFails_;
+    if (wgcFails_ == 1) log_("WGC failed, retrying: " + wgc_.whyNot());
+    if (wgcFails_ != kWgcFailLimit) return;
+    log_("WARNING: WGC failed " + std::to_string(wgcFails_) + " times in a row, still retrying: " + wgc_.whyNot());
+    if (notice_)
+        notice_("Window capture keeps failing, so no new video is being recorded. "
+                "Still retrying; details are in clipper.log.");
+}
+
 bool CaptureSwitch::tickWgc(Converter& conv, double now) {
     timed(switchSec, [&] { dda_.stop(); });
     if (!wgc_.running()) {
         if (now < wgcRetryAt_) return false;
         if (!timed(switchSec, [&] { return wgc_.start(hwnd_, color_.hdr); })) {
-            wgcRetryAt_ = now + 0.5;
+            onWgcFail(now);
             return false;
         }
         setActive("WGC (window)");
@@ -199,11 +217,12 @@ bool CaptureSwitch::tickWgc(Converter& conv, double now) {
     switch (wgc_.poll(f)) {
     case Poll::Lost:
         timed(switchSec, [&] { wgc_.stop(); });
-        wgcRetryAt_ = now + 0.5;
+        onWgcFail(now);
         return false;
     case Poll::None:
         return false;
     case Poll::Fresh:
+        wgcFails_ = 0;
         break;
     }
     f.white = color_.white;

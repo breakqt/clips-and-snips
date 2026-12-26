@@ -12,6 +12,12 @@ using winrt::Windows::Foundation::Metadata::ApiInformation;
 
 static constexpr int kBuffers = 3;  // one held by us, two for Windows to fill
 
+static std::string describe(const winrt::hresult_error& e) {
+    char code[16];
+    snprintf(code, sizeof code, " (0x%08lX)", static_cast<unsigned long>(e.code().value));
+    return winrt::to_string(e.message()) + code;
+}
+
 WgcCapture::WgcCapture(ID3D11Device* dev) {
     com_ptr<ID3D11Device> d;
     d.copy_from(dev);
@@ -46,8 +52,10 @@ bool WgcCapture::start(HWND hwnd, bool hdr) {
         session_.StartCapture();
         hwnd_ = hwnd;
         return true;
-    } catch (const winrt::hresult_error&) {
-    } catch (const std::exception&) {
+    } catch (const winrt::hresult_error& e) {
+        whyNot_ = describe(e);
+    } catch (const std::exception& e) {
+        whyNot_ = e.what();
     }
     stop();
     return false;
@@ -111,8 +119,10 @@ Poll WgcCapture::poll(SourceFrame& out) {
         out.tex = tex_.get();
         out.rect = clientInFrame(hwnd_, size_);
         return Poll::Fresh;
-    } catch (const winrt::hresult_error&) {
-    } catch (const std::exception&) {
+    } catch (const winrt::hresult_error& e) {
+        whyNot_ = describe(e);
+    } catch (const std::exception& e) {
+        whyNot_ = e.what();
     }
     return Poll::Lost;
 }

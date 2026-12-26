@@ -89,7 +89,7 @@ SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, cons
     auto dev = deviceFor(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), log);
     auto enc = Encoder::open(dev.get(), cfg, log);
     Converter conv(dev.get(), enc->width(), enc->height(), cfg.fps);
-    CaptureSwitch cap(dev.get(), hwnd, opt.capture, log);
+    CaptureSwitch cap(dev.get(), hwnd, opt.capture, log, hooks.notice);
 
     std::optional<AudioDevices> devices;
     AudioTracks tracks;

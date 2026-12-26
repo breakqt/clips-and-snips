@@ -17,6 +17,7 @@ struct SessionOptions {
 
 struct SessionHooks {
     std::function<void(const std::string&)> log;   // any thread
+    std::function<void(const std::string&)> notice;  // problems to show the user; on the session thread, optional
     // The rest only matter when buffering.
     std::function<bool()> takeSave;                // polled every frame; true = save a clip
     std::function<std::filesystem::path()> newClip;  // where it goes; called on the saving thread
