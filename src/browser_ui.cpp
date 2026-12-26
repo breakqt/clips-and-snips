@@ -1454,7 +1454,7 @@ private:
 
     // ---- drawing the editor
 
-    enum class Icon { Play, Pause, Back, Forward, First, Last, Sound, Silent, Star, Bin };
+    enum class Icon { Play, Pause, Back, Forward, First, Last, Sound, Silent, Star, Bin, Sidebar };
 
     static void drawIcon(ImDrawList* dl, Icon icon, ImVec2 c, float r, ImU32 colour) {
         const auto at = [&](float x, float y) { return ImVec2{c.x + x * r, c.y + y * r}; };
@@ -1489,6 +1489,10 @@ private:
             dl->AddLine(at(-0.22f, -0.25f), at(-0.22f, 0.65f), colour, thin);
             dl->AddLine(at(0.22f, -0.25f), at(0.22f, 0.65f), colour, thin);
             break;
+        case Icon::Sidebar:
+            dl->AddRect(at(-1.2f, -1), at(1.2f, 1), colour, 0, thin);
+            dl->AddRectFilled(at(-1.2f, -1), at(-0.4f, 1), colour);
+            break;
         }
     }
 
@@ -1504,11 +1508,20 @@ private:
         return pressed;
     }
 
-    // Ends with ImGui::EndChild().
-    static void panel(const char* id, ImVec2 size, ImGuiChildFlags more = 0, ImGuiWindowFlags flags = 0) {
+    // Flat, told apart by its background alone. Ends with ImGui::EndChild().
+    static void panel(const char* id, ImVec2 size, ImGuiWindowFlags flags = 0) {
         ImGui::PushStyleColor(ImGuiCol_ChildBg, kPanel);
-        ImGui::BeginChild(id, size, ImGuiChildFlags_Borders | more, flags);
+        ImGui::BeginChild(id, size, ImGuiChildFlags_AlwaysUseWindowPadding, flags);
         ImGui::PopStyleColor();
+    }
+
+    // A faint line between two parts of a panel, with room around it.
+    void divider() const {
+        const float room = std::floor(6 * scale_);
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        const float width = ImGui::GetContentRegionAvail().x, y = at.y + room;
+        ImGui::GetWindowDrawList()->AddLine({at.x, y}, {at.x + width, y}, faded(kMauve, 45));
+        ImGui::Dummy({width, room * 2});
     }
 
     static void heading(const char* text) {
@@ -1518,7 +1531,7 @@ private:
     }
 
     void drawEditor() {
-        // As tight and with the same softer border as Settings.
+        // As tight and with the same softer border on controls as Settings.
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {std::floor(8 * scale_), std::floor(6 * scale_)});
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {std::floor(10 * scale_), std::floor(8 * scale_)});
         ImGui::PushStyleVarY(ImGuiStyleVar_FramePadding, std::floor(4 * scale_));
@@ -1527,19 +1540,22 @@ private:
         const float top = std::floor(std::max(200 * scale_, all.y - timelineHeight() - gap.y));
         const float bin = std::floor(std::clamp(all.x * 0.22f, 210 * scale_, 320 * scale_));
         const float studio = std::floor(std::clamp(all.x * 0.25f, 260 * scale_, 340 * scale_));
-        panel("bin", {bin, top});
-        drawBin();
-        ImGui::EndChild();
-        ImGui::SameLine();
+        const bool binShows = binOpen_ || selected_.empty();  // without a clip there is nothing else to do here
+        if (binShows) {
+            panel("bin", {bin, top});
+            drawBin();
+            ImGui::EndChild();
+            ImGui::SameLine();
+        }
         const ImGuiWindowFlags still = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
-        panel("preview", {all.x - bin - studio - gap.x * 2, top}, 0, still);
-        drawPreview();
+        panel("preview", {all.x - studio - gap.x - (binShows ? bin + gap.x : 0), top}, still);
+        drawPreview(binShows);
         ImGui::EndChild();
         ImGui::SameLine();
-        ImGui::BeginChild("studio", {studio, top});
-        drawStudio(top);
+        panel("studio", {studio, top});
+        drawStudio();
         ImGui::EndChild();
-        panel("timeline", {0, timelineHeight()}, 0, still);
+        panel("timeline", {0, timelineHeight()}, still);
         if (player_) drawTimeline();
         else ImGui::TextDisabled("The timeline of the clip you pick shows here.");
         ImGui::EndChild();
@@ -1551,10 +1567,14 @@ private:
 
     void drawBin() {
         const float gap = ImGui::GetStyle().ItemSpacing.x, all = ImGui::GetContentRegionAvail().x;
-        ImGui::SetNextItemWidth(all - gap - std::floor(ImGui::GetFrameHeight() * 1.3f));
+        ImGui::SetNextItemWidth(all - (gap + std::floor(ImGui::GetFrameHeight() * 1.3f)) * 2);
         ImGui::InputTextWithHint("##search", "Search clips", search_, sizeof search_);
         ImGui::SameLine();
         if (iconButton("##starred", Icon::Star, starredOnly_ ? "Show all clips" : "Show only starred clips", starredOnly_)) starredOnly_ = !starredOnly_;
+        ImGui::SameLine();
+        ImGui::BeginDisabled(selected_.empty());
+        if (iconButton("##hide", Icon::Sidebar, "Hide the clip list")) binOpen_ = false;
+        ImGui::EndDisabled();
         const float half = std::floor((all - gap) / 2);
         ImGui::SetNextItemWidth(half);
         gameCombo();
@@ -1580,8 +1600,8 @@ private:
         }
 
         ImGui::BeginChild("list");
-        const float line = ImGui::GetTextLineHeight(), pad = 5 * scale_;
-        const ImVec2 row{ImGui::GetContentRegionAvail().x, std::floor(line * 3 + pad * 2)};
+        const float line = ImGui::GetTextLineHeight(), pad = 6 * scale_, s = 26 * scale_;
+        const ImVec2 row{ImGui::GetContentRegionAvail().x, std::floor(std::max(line * 2 + pad * 2, s * 2 + 4 * scale_))};
         std::wstring opened, starred;
         std::vector<std::pair<std::wstring, fs::path>> want;
         ImGuiListClipper clip;
@@ -1593,11 +1613,13 @@ private:
                 const ImVec2 at = ImGui::GetCursorScreenPos();
                 ImGui::SetNextItemAllowOverlap();
                 if (ImGui::InvisibleButton("open", row)) opened = i.file;
-                const bool hover = ImGui::IsItemHovered();
-                if (hover) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                ImGui::SetItemTooltip("%s", i.name.c_str());
-                const float s = 26 * scale_;
-                drawBinRow(i, at, row, line, pad, s, hover, want);
+                if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                ImGui::SetItemTooltip("%s\n%s%s", i.name.c_str(), i.info.c_str(), i.starred ? "  \xC2\xB7  Starred" : "");
+                // Also while the mouse is over an icon or holds it down, or the icon would go before it is let go.
+                const bool hover = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+                                   ImGui::IsMouseHoveringRect(at, {at.x + row.x, at.y + row.y});
+                const bool icons = hover || i.file == selected_;
+                drawBinRow(i, at, row, line, pad, icons ? s : 0, hover, want);
                 const auto icon = [&](const char* id, float y, const char* tip, auto&& paint) {
                     ImGui::SetCursorScreenPos({at.x + row.x - s - 2 * scale_, y});
                     const bool pressed = ImGui::InvisibleButton(id, {s, s});
@@ -1606,11 +1628,11 @@ private:
                     return pressed;
                 };
                 ImDrawList* dl = ImGui::GetWindowDrawList();
-                if (i.indexed && icon("star", at.y + 2 * scale_, i.starred ? "Remove star" : "Star: never deleted by the storage limit",
+                if (icons && i.indexed && icon("star", at.y + 2 * scale_, i.starred ? "Remove star" : "Star: never deleted by the storage limit",
                                       [&](ImVec2 c, bool on) { star(dl, c, 8 * scale_, i.starred || on ? kStar : kMauve, i.starred); }))
                     starred = i.file;
                 const bool held = exporting_ && exportFrom_ == i.file;
-                if (icon("delete", at.y + row.y - s - 2 * scale_, held ? "Can't be deleted while it is exported" : "Move to the Recycle Bin",
+                if (icons && icon("delete", at.y + row.y - s - 2 * scale_, held ? "Can't be deleted while it is exported" : "Move to the Recycle Bin",
                          [&](ImVec2 c, bool on) { drawIcon(dl, Icon::Bin, c, 6 * scale_, held ? faded(kMauve, 90) : on ? kProblem : kMauve); }) && !held)
                     discard_ = {i.file, i.name, i.starred, true};
                 // Leave the cursor where the row alone would have.
@@ -1630,31 +1652,22 @@ private:
         const float round = 4 * scale_, h = row.y - pad * 2, w = std::floor(std::min(h * 16 / 9, row.x * 0.36f));
         const ImVec2 end{at.x + row.x, at.y + row.y};
         const bool editing = i.file == selected_;
-        dl->AddRectFilled(at, end, editing ? kPanelActive : hover ? kPanelHover : kWindow, round);
-        dl->AddRect(at, end, editing ? kText : faded(kMauve, 90), round);
+        if (editing || hover) dl->AddRectFilled(at, end, editing ? kPanelActive : kPanelHover, round);
 
         const float ph = std::floor(w * 9 / 16);
         const ImVec2 p{at.x + pad, std::floor(at.y + (row.y - ph) / 2)}, q{p.x + w, p.y + ph};
         const Thumbnail* t = thumbs_->find(i.key);
-        dl->AddRectFilled(p, q, kPanel);
+        dl->AddRectFilled(p, q, kWindow);
         if (t && t->image) dl->AddImage(ImTextureRef(ImTextureID(t->image.get())), p, q);
         else if (!t) want.emplace_back(i.key, library_.root() / i.file);
-        if (editing) {
-            const char* text = "Now editing";
-            const float size = std::min(ImGui::GetFontSize() * 0.75f, ImGui::GetFontSize() * (w - 6 * scale_) / ImGui::CalcTextSize(text).x);
-            const ImVec2 s = ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0, text);
-            dl->AddRectFilled({p.x, q.y - s.y - 2 * scale_}, q, kBrown);
-            dl->AddText(ImGui::GetFont(), size, {p.x + (w - s.x) / 2, q.y - s.y - 1 * scale_}, IM_COL32_WHITE, text);
-        }
 
-        // Clips are named after their game, which has a line of its own here; the rest is what tells them apart.
+        // Clips are named after their game, which the second line has; the rest is what tells them apart.
         const bool prefixed = i.name.size() > i.group.size() + 1 && i.name.starts_with(i.group + " ");
-        const float x = q.x + 8 * scale_, y = at.y + pad;
+        const float x = q.x + 8 * scale_, y = std::floor(at.y + (row.y - line * 2) / 2);
         dl->PushClipRect({x, at.y}, {end.x - icons - 4 * scale_, end.y}, true);
         dl->AddText({x, y}, kText, i.name.c_str() + (prefixed ? i.group.size() + 1 : 0));
         const std::string length = !t ? "" : t->image ? clock(t->seconds, false) + "  \xC2\xB7  " : "Can't be read  \xC2\xB7  ";
-        dl->AddText({x, y + line}, kMauve, (length + i.info).c_str());
-        dl->AddText({x, y + line * 2}, kTaupe, i.group.c_str());
+        dl->AddText({x, y + line}, kMauve, (length + i.group).c_str());
         dl->PopClipRect();
     }
 
@@ -1681,7 +1694,7 @@ private:
     // What plays now, or shows while paused.
     double shownTime() const { return player_->playing() ? player_->position() : player_->shownFrame().first; }
 
-    void drawPreview() {
+    void drawPreview(bool binShows) {
         if (selected_.empty()) {
             ImGui::TextDisabled("Pick a clip on the left to edit it.");
             drawMessage();
@@ -1691,6 +1704,17 @@ private:
         const ImGuiStyle& style = ImGui::GetStyle();
         const float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
         const float closeWidth = ImGui::CalcTextSize("Close").x + style.FramePadding.x * 2;
+        if (!binShows) {
+            if (iconButton("##show", Icon::Sidebar, "Show the clip list")) binOpen_ = true;
+            ImGui::SameLine();
+            // In place of the one on the clip's row.
+            const bool known = item != items_.end() && item->indexed, starred = known && item->starred;
+            ImGui::BeginDisabled(!known);
+            if (iconButton("##star", Icon::Star, starred ? "Remove star (S)" : "Star: never deleted by the storage limit (S)", starred))
+                later_ = [this] { toggleStar(selected_); };
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+        }
         const ImVec2 title = ImGui::GetCursorScreenPos();
         ImGui::PushClipRect(title, {title.x + ImGui::GetContentRegionAvail().x - closeWidth - style.ItemSpacing.x, title.y + ImGui::GetFrameHeight()}, true);
         ImGui::AlignTextToFramePadding();
@@ -1707,7 +1731,7 @@ private:
 
         // Everything below the picture has a fixed height; the picture gets the rest.
         const bool sound = !player_->tracks().empty();
-        const float below = ImGui::GetFrameHeightWithSpacing() * 2 + (sound ? 8 * scale_ + style.ItemSpacing.y : 0);
+        const float below = ImGui::GetFrameHeightWithSpacing() * 2 + (sound ? kMeter * scale_ + style.ItemSpacing.y : 0);
         const ImVec2 room{ImGui::GetContentRegionAvail().x, std::max(40 * scale_, ImGui::GetContentRegionAvail().y - below)};
         const ImVec2 at = ImGui::GetCursorScreenPos();
         if (ImGui::InvisibleButton("picture", room)) playPause();
@@ -1721,7 +1745,7 @@ private:
         }
         if (const std::string e = player_->error(); !e.empty())
             dl->AddText({at.x + 12 * scale_, at.y + 12 * scale_}, kProblem, ("Preview problem: " + e).c_str());
-        if (sound) drawLevel(player_->level(-1, shownTime()));
+        if (sound) drawMeter(-1);
 
         if (iconButton("##first", Icon::First, "To the start of the trim (Home)")) jump(in_);
         ImGui::SameLine();
@@ -1750,6 +1774,26 @@ private:
             }
         }
         drawExportStatus();
+    }
+
+    // A slim meter of what plays, in the theme's colours; faint while nothing does. Track -1 = all of them.
+    static constexpr float kMeter = 4;
+    void drawMeter(int track) {
+        const ImVec2 a = ImGui::GetCursorScreenPos(), size{ImGui::GetContentRegionAvail().x, kMeter * scale_};
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const bool heard = player_->playing() && !silent_ && volume_ > 0 && (track < 0 || !player_->tracks()[size_t(track)].muted);
+        dl->AddRectFilled(a, {a.x + size.x, a.y + size.y}, faded(kWindow, heard ? 255 : 110), size.y / 2);
+        if (heard) {
+            const float level = player_->level(track, shownTime());
+            const auto x = [&](float db) { return a.x + size.x * (1 - db / Player::kQuiet); };
+            const auto part = [&](float from, float to, ImU32 colour) {
+                if (level > from) dl->AddRectFilled({x(from), a.y}, {x(std::min(level, to)), a.y + size.y}, colour);
+            };
+            part(Player::kQuiet, -12, kBrown);
+            part(-12, -3, kMauve);
+            part(-3, 0, kText);
+        }
+        ImGui::Dummy(size);
     }
 
     // One line about the last export, or whatever else went wrong.
@@ -1798,32 +1842,24 @@ private:
 
     // ---- trim, sound and export
 
-    void drawStudio(float height) {
-        if (!player_) {
-            panel("nothing", {0, 0});
-            ImGui::TextDisabled("Trim and export");
-            ImGui::EndChild();
-            return;
-        }
+    void drawStudio() {
+        if (!player_) return ImGui::TextDisabled("Trim and export");
         // The export stays in reach at the bottom while the rest scrolls, unless the window is too low for that.
-        const float gap = ImGui::GetStyle().ItemSpacing.y, above = height - exportHeight_ - gap;
-        const bool pinned = above >= 120 * scale_;
+        const float above = std::floor(ImGui::GetContentRegionAvail().y - exportHeight_ - 1);
+        const bool pinned = above >= 110 * scale_;
         if (pinned) ImGui::BeginChild("above", {0, above});
-        panel("trim", {0, 0}, ImGuiChildFlags_AutoResizeY);
         drawTrim();
-        ImGui::EndChild();
-        panel("sound", {0, 0}, ImGuiChildFlags_AutoResizeY);
+        divider();
         const int unmuted = drawTracks();
-        ImGui::EndChild();
         if (pinned) ImGui::EndChild();
-        panel("export", {0, 0}, ImGuiChildFlags_AutoResizeY);
+        const float from = ImGui::GetCursorPosY();
+        divider();
         drawExport(unmuted);
-        ImGui::EndChild();
-        exportHeight_ = ImGui::GetItemRectSize().y;
+        exportHeight_ = ImGui::GetCursorPosY() - from;  // with the space that goes between the two
     }
 
-    // One end of the trim: typed, or moved with the buttons. n: 0 = start, 1 = end.
-    void trimInput(const char* name, int n) {
+    // One end of the trim, typed. n: 0 = start, 1 = end.
+    void trimInput(int n, float width) {
         const double frame = player_->frameTime(), length = player_->duration(), now = n ? out_ : in_;
         const auto set = [&](double t) {
             if (n) out_ = std::clamp(t, std::min(in_ + frame, length), length);
@@ -1832,33 +1868,25 @@ private:
             player_->seek(n ? out_ - frame / 2 : in_);
         };
         ImGui::PushID(n);
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(name);
-        ImGui::SameLine(60 * scale_);
-        const float step = ImGui::GetFrameHeight(), gap = 4 * scale_;
-        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - (step + gap) * 2);
+        ImGui::SetNextItemWidth(width);
         if (!typing_[n]) snprintf(typed_[n], sizeof typed_[n], "%s", timestamp(now).c_str());
         ImGui::InputText("##time", typed_[n], sizeof typed_[n], ImGuiInputTextFlags_AutoSelectAll);
         typing_[n] = ImGui::IsItemActive();
         if (ImGui::IsItemDeactivatedAfterEdit())
             if (const auto t = parseTimestamp(typed_[n]); t && std::abs(*t - now) >= 0.0005) set(*t);
-        ImGui::SetItemTooltip("Minutes, seconds and thousandths, or just seconds");
-        ImGui::PushItemFlag(ImGuiItemFlags_ButtonRepeat, true);
-        const double by = ImGui::GetIO().KeyCtrl ? 1 : frame;
-        ImGui::SameLine(0, gap);
-        if (ImGui::Button("-", {step, 0})) set(now - by);
-        ImGui::SetItemTooltip("One frame earlier; with Ctrl, one second");
-        ImGui::SameLine(0, gap);
-        if (ImGui::Button("+", {step, 0})) set(now + by);
-        ImGui::SetItemTooltip("One frame later; with Ctrl, one second");
-        ImGui::PopItemFlag();
+        ImGui::SetItemTooltip("%s of the trim: minutes, seconds and thousandths, or just seconds", n ? "End" : "Start");
         ImGui::PopID();
     }
 
     void drawTrim() {
         heading("Trim range");
-        trimInput("Start", 0);
-        trimInput("End", 1);
+        const float gap = ImGui::GetStyle().ItemSpacing.x;
+        const float box = std::floor((ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("to").x - gap * 2) / 2);
+        trimInput(0, box);
+        ImGui::SameLine();
+        ImGui::TextColored(ImColor(kTaupe), "to");
+        ImGui::SameLine();
+        trimInput(1, box);
         ImGui::AlignTextToFramePadding();
         ImGui::Text("Selected  %s", timestamp(out_ - in_).c_str());
         const float width = ImGui::CalcTextSize("Reset trim").x + ImGui::GetStyle().FramePadding.x * 2;
@@ -1876,7 +1904,6 @@ private:
         heading("Audio tracks");
         if (player_->tracks().empty()) ImGui::TextDisabled("No sound in this clip");
         int unmuted = 0;
-        const double t = shownTime();
         for (size_t i = 0; i < player_->tracks().size(); ++i) {
             auto& k = player_->tracks()[i];
             ImGui::PushID(int(i));
@@ -1892,59 +1919,57 @@ private:
             if (percent != before) k.volume = float(percent) / 100;
             ImGui::EndDisabled();
             ImGui::SetItemTooltip("For the preview and the export. At 100%% the sound isn't touched.");
-            drawLevel(on ? player_->level(int(i), t) : Player::kQuiet);
+            drawMeter(int(i));
             ImGui::PopID();
         }
         return unmuted;
     }
 
     void drawExport(int unmuted) {
-        const float gap = ImGui::GetStyle().ItemSpacing.x, all = ImGui::GetContentRegionAvail().x, half = std::floor((all - gap) / 2);
+        const ImGuiStyle& style = ImGui::GetStyle();
+        const float all = ImGui::GetContentRegionAvail().x, second = ImGui::GetCursorPosX() + std::floor(all / 2);
         heading("Export & sharing");
-        if (ImGui::RadioButton("Lossless trim", !small_)) small_ = false;
+        if (ImGui::RadioButton("Lossless", !small_)) small_ = false;
         ImGui::SetItemTooltip("Copies the video as it is, in the clip's own format.");
-        if (ImGui::RadioButton(("Compress to under " + limitText()).c_str(), small_)) small_ = true;
-        ImGui::SetItemTooltip("For Discord and the like. The limit is in Settings.");
+        ImGui::SameLine(second);
+        if (ImGui::RadioButton("Compress", small_)) small_ = true;
+        ImGui::SetItemTooltip("To under %s, for Discord and the like. The limit is in Settings.", limitText().c_str());
 
-        ImGui::BeginDisabled(!small_);
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted("Format");
-        const float formats = std::floor((all - 60 * scale_ - gap) / 2);
-        const auto format = [&](const char* name, bool av1) {
-            if (small_ && av1_ == av1) brownButton(name, {formats, 0});
-            else if (ImGui::Button(name, {formats, 0})) av1_ = av1;
-        };
-        ImGui::SameLine(60 * scale_ + ImGui::GetStyle().WindowPadding.x);
-        format("H.264", false);
-        ImGui::SameLine();
-        format("AV1", true);
-        ImGui::SetItemTooltip("Sharper at the same size, but some older\nphones and PCs can't play it.");
-        ImGui::EndDisabled();
-
+        // As high either way, so the buttons stay put when the format hides.
+        const float after = ImGui::GetCursorPosY() + ImGui::GetFrameHeightWithSpacing() + ImGui::GetTextLineHeightWithSpacing() + forecastHeight();
+        if (small_) {
+            if (ImGui::RadioButton("H.264", !av1_)) av1_ = false;
+            ImGui::SetItemTooltip("Plays almost everywhere.");
+            ImGui::SameLine(second);
+            if (ImGui::RadioButton("AV1", av1_)) av1_ = true;
+            ImGui::SetItemTooltip("Sharper at the same size, but some older\nphones and PCs can't play it.");
+        }
         const auto [size, detail] = small_ ? smallForecast() : losslessForecast(unmuted);
         ImGui::TextUnformatted(size.c_str());
-        const float after = ImGui::GetCursorPosY() + forecastHeight();
         hint(detail.c_str());
         ImGui::SetCursorPosY(after);
-        // Always there, so that nothing moves.
-        ImGui::BeginDisabled(small_ || unmuted < 2);
-        checkbox("Keep separate tracks too", &separate_);
+
+        ImGui::BeginDisabled(exporting_);
+        if (brownButton("Export", {all, std::floor(ImGui::GetFrameHeight() * 1.2f)})) startExport(small_);
+        ImGui::PushStyleColor(ImGuiCol_Text, kMauve);
+        ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32_BLACK_TRANS);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
+        ImGui::PushStyleVarX(ImGuiStyleVar_FramePadding, std::floor(4 * scale_));
+        if (ImGui::Button("Save as\xE2\x80\xA6")) later_ = [this] { saveAs(small_); };
+        ImGui::PopStyleVar(2);
+        ImGui::PopStyleColor();
         ImGui::EndDisabled();
+        // On the same line if there is room.
+        const char* separate = "Keep separate tracks";
+        const float width = ImGui::GetFrameHeight() + style.ItemInnerSpacing.x + ImGui::CalcTextSize(separate).x;
+        if (ImGui::GetItemRectSize().x + style.ItemSpacing.x + width <= all) ImGui::SameLine(ImGui::GetCursorPosX() + all - width);
+        ImGui::BeginDisabled(small_ || unmuted < 2);
+        checkbox(separate, &separate_);
+        ImGui::EndDisabled();
+        ImGui::PopStyleColor();
         ImGui::SetItemTooltip("Lossless export only.\n"
                               "Off: one track with everything that isn't muted.\n"
                               "On: the same, followed by each track on its own\nas it was recorded, for editing.");
-
-        ImGui::BeginDisabled(exporting_);
-        if (brownButton("Export selected clip", {all, std::floor(ImGui::GetFrameHeight() * 1.2f)})) startExport(small_);
-        if (ImGui::Button("Save as\xE2\x80\xA6", {half, 0})) later_ = [this] { saveAs(small_); };
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        const auto item = std::find_if(items_.begin(), items_.end(), [&](const Item& i) { return i.file == selected_; });
-        const bool known = item != items_.end() && item->indexed, starred = known && item->starred;
-        ImGui::BeginDisabled(!known);
-        if (starred ? brownButton("Favorited", {all - gap - half, 0}) : ImGui::Button("Favorite", {all - gap - half, 0})) toggleStar(selected_);
-        ImGui::EndDisabled();
-        ImGui::SetItemTooltip("%s", known ? "Stars the clip (S), so the storage limit never deletes it." : "Only clips recorded here can be starred.");
     }
 
     // ---- the timeline
@@ -2149,19 +2174,25 @@ private:
         if (iconButton("##forward", Icon::Forward, "One frame on (.)")) step(to + 0.002);
         ImGui::PopItemFlag();
         ImGui::SameLine();
-        if (ImGui::Button("Set start (I)")) setIn(from);
+        if (ImGui::Button("Set start")) setIn(from);
+        ImGui::SetItemTooltip("Start the trim at this picture (I)");
         ImGui::SameLine();
-        if (ImGui::Button("Set end (O)")) setOut(to);
+        if (ImGui::Button("Set end")) setOut(to);
+        ImGui::SetItemTooltip("End the trim at this picture (O)");
         ImGui::SameLine();
-
-        const char* keys = "Space play   Left / Right 1 s   S star   Esc close   Wheel zoom   Shift+wheel move";
-        const float zoom = right - 300 * scale_;
-        if (ImGui::GetCursorPosX() + ImGui::CalcTextSize(keys).x < zoom - 10 * scale_) {
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextColored(ImColor(kTaupe), "%s", keys);
-            ImGui::SameLine();
-        }
-        ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), zoom));
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(ImColor(kTaupe), " ? ");
+        ImGui::SetItemTooltip("Space: play or pause\n"
+                              "Left / Right: one second\n"
+                              ", / . : one frame\n"
+                              "I / O: set the start or end\n"
+                              "Home / End: go to the start or end\n"
+                              "S: star the clip\n"
+                              "Esc: close the clip\n"
+                              "Wheel on the timeline: zoom\n"
+                              "Shift+wheel: move along");
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), right - 300 * scale_));
         const double most = std::log(player_->duration() / shortestView());
         ImGui::BeginDisabled(!(most > 0));
         if (ImGui::Button("Fit")) setView(player_->duration(), 0, 0);
@@ -2742,6 +2773,7 @@ private:
     std::set<std::string> groups_;
     std::string group_;  // empty = all
     bool starredOnly_ = false;
+    bool binOpen_ = true;    // the editor's list of clips
     char search_[128] = "";  // this and the order are for the editor's list only
     int sort_ = 0;
     struct {
