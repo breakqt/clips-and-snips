@@ -79,7 +79,7 @@ static void replay(Encoder& enc, AVCodecID id, const fs::path& dir, const wchar_
     Converter conv(g_dev.get(), enc.width(), enc.height(), kFps);
     const auto pic = scenery();
     // As in session.cpp.
-    RingBuffer ring(size_t(double(enc.codec()->bit_rate) * 1.4 / 8) * (kKeep + 3), int64_t(kKeep + 2) * kFps);
+    RingBuffer ring(ringSizeFor(enc.codec()->bit_rate, kKeep).bytes, int64_t(kKeep + 2) * kFps);
     AudioTracks none;
     fs::path saved;
     ClipSaver saver(ring, enc.codec(), none, int64_t(kKeep) * kFps, logLine, [&](const fs::path& p) { saved = p; });

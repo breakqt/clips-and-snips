@@ -40,6 +40,23 @@ static std::vector<PacketView> readAll(RingBuffer& r) {
     return out;
 }
 
+// Oversized settings shorten the buffer instead of locking more RAM.
+static void sizeCap() {
+    const auto normal = ringSizeFor(30'000'000, 60);
+    CHECK(normal.keep == 60 && normal.bytes == size_t(5'250'000) * 63);
+    // The largest settings config.json accepts.
+    const auto big = ringSizeFor(500'000'000, 600);
+    CHECK(big.keep == 46 && big.bytes <= kMaxRingBytes);
+    CHECK(big.bytes + 87'500'000 > kMaxRingBytes);  // no shorter than it has to be
+    bool threw = false;
+    try {
+        ringSizeFor(10'000'000'000, 60);
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+    CHECK(threw);
+}
+
 // The window is honoured, starts on a keyframe, and has no gaps, at every length.
 static void timeEviction() {
     RingBuffer r(16 * kMB, 600);
@@ -216,6 +233,7 @@ static void limitRestored() {
 }
 
 int main() {
+    sizeCap();
     timeEviction();
     fullEviction();
     keyframeRules();

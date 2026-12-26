@@ -1,5 +1,23 @@
 #include "ring_buffer.h"
+#include <algorithm>
 #include <cstring>
+#include <stdexcept>
+#include <string>
+
+RingSize ringSizeFor(int64_t bitRate, int keep) {
+    // 2 s more than a clip needs, because a save waits for the audio to catch
+    // up, plus the keyframe group being evicted. Encoders overshoot their peak
+    // rate (1.25x) a little in fast motion, hence 1.4x.
+    constexpr int kSpare = 3, kMinKeep = 5;
+    const size_t perSec = std::max<size_t>(1, size_t(double(bitRate) * 1.4 / 8));
+    const size_t most = kMaxRingBytes / perSec;  // seconds, spare included
+    if (most < size_t(kMinKeep + kSpare))
+        throw std::runtime_error("the bitrate is too high to buffer: 5 s would need more than " +
+                                 std::to_string(kMaxRingBytes >> 20) + " MB");
+    // Shortens the clip, not the spare: without it a save would block eviction and drop frames.
+    keep = int(std::min(size_t(keep), most - kSpare));
+    return {perSec * size_t(keep + kSpare), keep};
+}
 
 // Packets are never split. If one doesn't fit before the end of the block, it
 // goes to the start and the leftover bytes at the end are skipped.

@@ -76,8 +76,8 @@ SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, cons
     } workingSetLog{log};
     logWorkingSet("start", log);
     const HWND hwnd = opt.hwnd;
-    const int keep = opt.keep, seconds = opt.seconds;
-    const bool replay = keep > 0;
+    const int seconds = opt.seconds;
+    const bool replay = opt.keep > 0;
     EncoderConfig cfg = opt.video;
     if (cfg.width == 0) {
         const SIZE s = pictureSize(hwnd);
@@ -112,10 +112,11 @@ SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, cons
     std::optional<RingBuffer> ring;
     std::optional<ClipSaver> saver;
     if (replay) {
-        // 2 s more than a clip needs, because a save waits for the audio to catch
-        // up, plus the keyframe group being evicted. Encoders overshoot their peak
-        // rate (1.25x) a little in fast motion, hence 1.4x.
-        const size_t bytes = size_t(double(enc->codec()->bit_rate) * 1.4 / 8) * size_t(keep + 3);
+        const auto [bytes, keep] = ringSizeFor(enc->codec()->bit_rate, opt.keep);
+        if (keep < opt.keep)
+            log("WARNING: buffer shortened from " + std::to_string(opt.keep) + " s to " + std::to_string(keep) +
+                " s to stay under " + std::to_string(kMaxRingBytes >> 20) + " MB of locked RAM at " +
+                std::to_string(enc->codec()->bit_rate / 1000000) + " Mbps. Lower the bitrate for longer clips.");
         ring.emplace(bytes, int64_t(keep + 2) * cfg.fps);
         for (auto& t : tracks) t->keep(keep + 4);
         saver.emplace(*ring, enc->codec(), tracks, int64_t(keep) * cfg.fps, log, hooks.saved);

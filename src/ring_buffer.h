@@ -10,6 +10,16 @@ struct PacketView {
     bool key = false;
 };
 
+// The most video memory a buffer may lock in RAM.
+constexpr size_t kMaxRingBytes = size_t(4) << 30;
+
+struct RingSize {
+    size_t bytes;
+    int keep;  // seconds; less than asked for if the full length would pass kMaxRingBytes
+};
+// Memory for `keep` seconds of video at `bitRate`. Throws if not even 5 s fit.
+RingSize ringSizeFor(int64_t bitRate, int keep);
+
 // The last `window` ticks of encoded video in one fixed block of memory.
 // Always starts on a keyframe: packets leave a whole keyframe group at a time,
 // and only once the rest still covers the window (or the block is full).
