@@ -32,3 +32,7 @@ struct FfFree {
     void operator()(SwsContext* p) const { sws_free_context(&p); }
 };
 template <class T> using FfPtr = std::unique_ptr<T, FfFree>;
+
+// The part of H.264's bitrate that AV1 gets for the same picture. Measured with SVT-AV1 on a
+// League clip, where it still scored above x264; for the GPU encoders it is a guess.
+constexpr double kAv1Rate = 0.7;

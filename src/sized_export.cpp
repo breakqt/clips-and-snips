@@ -20,8 +20,7 @@ std::optional<SizedPlan> planSized(int width, int height, int fps, int64_t sourc
     double need = 0.055;
     if (sourceRate > 0) need = std::min(need, 0.6 * double(sourceRate) / (double(width) * height * fps));
 
-    // Measured on a League clip: AV1 with 30% fewer bits still scored above x264.
-    if (av1) need *= 0.7;
+    if (av1) need *= kAv1Rate;
 
     // Whole steps only: every other frame is smooth, two out of three is not.
     const auto step = [&](int most) { return std::max(1, int(std::ceil(double(fps) / most - 0.05))); };

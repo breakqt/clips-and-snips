@@ -24,7 +24,7 @@ public:
     int mix() const { return mix_; }  // stream of that mix, or -1
 
     std::vector<double> keyframes() const;
-    int64_t videoRate(double from, double to) const;  // bits a second in that part
+    int64_t videoRate(double from, double to) const;  // bits a second in that part, as H.264 would need: AV1 is scaled up
 
     void select(const std::vector<int>& streams);  // read() skips all others
     void seek(int stream, double t);               // to the keyframe at or before t

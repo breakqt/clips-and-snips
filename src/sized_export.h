@@ -10,7 +10,7 @@ struct SizedPlan {
 };
 
 // The best picture that fits. Frame rate goes before resolution, because resolution keeps text legible.
-// sourceRate, the bitrate of the part to export, tells a calm clip from a busy one; 0 = unknown.
+// sourceRate, from MediaFile::videoRate for the part to export, tells a calm clip from a busy one; 0 = unknown.
 // av1 needs fewer bits for the same picture, so it keeps more of it.
 // Nothing if the clip is too long to be worth watching at this size.
 std::optional<SizedPlan> planSized(int width, int height, int fps, int64_t sourceRate, double seconds, int64_t limit, bool av1 = false);

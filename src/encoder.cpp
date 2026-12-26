@@ -13,9 +13,9 @@ static const char* encoderFor(UINT vendor) {
     }
 }
 
-static int64_t autoBitrate(int w, int h, int fps) {
-    // About 30 Mbps at 1080p60, 46 at 1440p60, 85 at 4K60.
-    return int64_t(30e6 * std::pow(double(w) * h / (1920.0 * 1080.0), 0.75) * fps / 60.0);
+static int64_t autoBitrate(int w, int h, int fps, AVCodecID codec) {
+    // About 30 Mbps at 1080p60, 46 at 1440p60, 85 at 4K60. AV1: 21, 32 and 59.
+    return int64_t((codec == AV_CODEC_ID_AV1 ? kAv1Rate : 1) * 30e6 * std::pow(double(w) * h / (1920.0 * 1080.0), 0.75) * fps / 60.0);
 }
 
 std::vector<Encoder::Candidate> Encoder::candidates(ID3D11Device* dev, const EncoderConfig& cfg) {
@@ -76,7 +76,7 @@ Encoder::Encoder(ID3D11Device* dev, const EncoderConfig& cfg, const Candidate& c
     x->framerate = {cfg.fps, 1};
     x->gop_size = cfg.fps;  // one keyframe a second, for lossless trimming
     x->max_b_frames = 0;
-    x->bit_rate = cfg.bitrate ? cfg.bitrate : autoBitrate(w, h, cfg.fps);
+    x->bit_rate = cfg.bitrate ? cfg.bitrate : autoBitrate(w, h, cfg.fps, codec->id);
     x->rc_max_rate = x->bit_rate * 5 / 4;
     x->rc_buffer_size = int(std::min<int64_t>(x->bit_rate, INT_MAX));
     x->color_range = AVCOL_RANGE_MPEG;

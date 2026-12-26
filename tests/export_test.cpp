@@ -306,6 +306,11 @@ int wmain(int argc, wchar_t** argv) {
             CHECK(r.bytes <= limit && r.bytes == int64_t(fs::file_size(to)));
             CHECK((MediaFile(to).video()->codecpar->codec_id == AV_CODEC_ID_AV1) == av1);
             t = readAll(to);
+            double bits = 0;
+            for (const auto& p : t.video) bits += double(p.size()) * 8;
+            const double counted = double(MediaFile(to).videoRate(-1, 99)) * 100 * (av1 ? kAv1Rate : 1);  // from -1: B-frames start below 0
+            if (std::abs(counted / bits - 1) >= 0.01) printf("av1 %d: %.0f bits counted, %.0f in the file\n", av1, counted, bits);
+            CHECK(std::abs(counted / bits - 1) < 0.01);
             CHECK(t.video.size() == 84 && t.audio.size() == 1);
             CHECK(std::abs(*std::min_element(t.videoTimes.begin(), t.videoTimes.end())) < 0.001);
             CHECK(std::abs(level(t.audio[0], 500, 0.35, 1.25) - 0.3) < 0.03 && std::abs(level(t.audio[0], 2000, 1.35, 2.25) - 0.3) < 0.03);

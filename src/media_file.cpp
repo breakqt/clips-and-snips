@@ -51,7 +51,8 @@ int64_t MediaFile::videoRate(double from, double to) const {
         const double at = double(e->timestamp) * tb;
         if (at >= from && at < to) bytes += e->size;
     }
-    return to > from ? int64_t(double(bytes) * 8 / (to - from)) : 0;
+    const double scale = v->codecpar->codec_id == AV_CODEC_ID_AV1 ? 1 / kAv1Rate : 1;
+    return to > from ? int64_t(double(bytes) * 8 * scale / (to - from)) : 0;
 }
 
 std::vector<double> MediaFile::keyframes() const {

@@ -151,15 +151,18 @@ int wmain(int argc, wchar_t** argv) {
         // A preferred encoder that doesn't work: the same one as without it.
         cfg.prefer = "broken";
         const auto back = Encoder::open(g_dev.get(), cfg, logLine);
-        CHECK(back->codec()->codec->name == normal);
+        CHECK(back->codec()->codec->name == normal && back->codec()->bit_rate == usual->codec()->bit_rate);
         replay(*back, AV_CODEC_ID_H264, dir, nullptr);
 
         cfg.prefer = "av1";
         const auto av1 = Encoder::open(g_dev.get(), cfg, logLine);
         if (av1->codec()->codec_id == AV_CODEC_ID_AV1) {
+            CHECK(std::abs(double(av1->codec()->bit_rate) / double(usual->codec()->bit_rate) - kAv1Rate) < 0.001);
+            cfg.bitrate = 12'000'000;  // one set by hand is used as it is
+            CHECK(Encoder::open(g_dev.get(), cfg, logLine)->codec()->bit_rate == 12'000'000);
             replay(*av1, AV_CODEC_ID_AV1, dir, argc > 1 ? argv[1] : nullptr);
         } else {
-            CHECK(av1->codec()->codec->name == normal);
+            CHECK(av1->codec()->codec->name == normal && av1->codec()->bit_rate == usual->codec()->bit_rate);
             puts("  SKIPPED: this GPU has no AV1 encoder, so only the fallback was tested");
         }
     } catch (const std::exception& e) {
