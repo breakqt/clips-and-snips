@@ -100,13 +100,13 @@ SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, cons
             src.kind = AudioSource::Game;
             GetWindowThreadProcessId(hwnd, &src.pid);
         }
-        tracks.push_back(std::make_unique<AudioTrack>(src, *devices, 192000, log));
+        tracks.push_back(std::make_unique<AudioTrack>(src, *devices, 192000, log, hooks.notice));
     }
     if (opt.mic != L"none") {
         AudioSource src;
         src.kind = opt.mic == L"default" ? AudioSource::DefaultMic : AudioSource::NamedMic;
         src.mic = opt.mic;
-        tracks.push_back(std::make_unique<AudioTrack>(src, *devices, 128000, log));
+        tracks.push_back(std::make_unique<AudioTrack>(src, *devices, 128000, log, hooks.notice));
     }
 
     std::optional<RingBuffer> ring;

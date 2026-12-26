@@ -21,7 +21,8 @@ public:
     using Log = std::function<void(const std::string&)>;
     using Sink = std::function<void(AVPacket*)>;  // called on the track's thread
 
-    AudioTrack(AudioSource src, const AudioDevices& devices, int64_t bitrate, Log log);
+    // `notice` is told, on the track's thread, if the track fails for good.
+    AudioTrack(AudioSource src, const AudioDevices& devices, int64_t bitrate, Log log, Log notice = {});
     ~AudioTrack() { stop(0); }
 
     void keep(int seconds);           // buffer this much instead of using a sink
@@ -47,7 +48,7 @@ private:
 
     AudioSource src_;
     const AudioDevices& devices_;
-    Log log_;
+    Log log_, notice_;
     Sink sink_;
     std::optional<RingBuffer> ring_;
     AudioTimeline timeline_;

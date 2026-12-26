@@ -24,8 +24,8 @@ static std::wstring plainName(std::wstring s) {
     return s;
 }
 
-AudioTrack::AudioTrack(AudioSource src, const AudioDevices& devices, int64_t bitrate, Log log)
-    : src_(std::move(src)), devices_(devices), log_(std::move(log)),
+AudioTrack::AudioTrack(AudioSource src, const AudioDevices& devices, int64_t bitrate, Log log, Log notice)
+    : src_(std::move(src)), devices_(devices), log_(std::move(log)), notice_(std::move(notice)),
       timeline_([this](const float* s, int n) { addSamples(s, n); }) {
     const AVCodec* codec = avcodec_find_encoder(AV_CODEC_ID_AAC);
     if (!codec) throw std::runtime_error("no AAC encoder in this FFmpeg build");
@@ -87,6 +87,9 @@ void AudioTrack::run() {
     in_.reset();
     if (!ok) live_ = false;
     reached_ = INT64_MAX;  // saves must not wait for this track any more
+    if (!ok && notice_)
+        notice_(title() + " recording stopped after an error. Clips will be missing it until the next recording session. "
+                "Details are in clipper.log.");
     if (mm) AvRevertMmThreadCharacteristics(mm);
 }
 
