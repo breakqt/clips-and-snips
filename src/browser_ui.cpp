@@ -1036,7 +1036,7 @@ struct Settings {
 // Where the recorder puts its clips, by the same rule.
 static Settings settings() {
     wchar_t buf[MAX_PATH * 4];
-    buf[GetModuleFileNameW(nullptr, buf, DWORD(std::size(buf)))] = 0;
+    buf[std::min(GetModuleFileNameW(nullptr, buf, DWORD(std::size(buf))), DWORD(std::size(buf) - 1))] = 0;
     const fs::path dir = fs::path(buf).parent_path();
     std::error_code ec;
     Config cfg;

@@ -133,7 +133,7 @@ class App {
 public:
     explicit App(HINSTANCE inst) {
         wchar_t buf[MAX_PATH * 4];
-        buf[GetModuleFileNameW(nullptr, buf, DWORD(std::size(buf)))] = 0;
+        buf[std::min(GetModuleFileNameW(nullptr, buf, DWORD(std::size(buf))), DWORD(std::size(buf) - 1))] = 0;
         dir_ = fs::path(buf).parent_path();
         openLog();
         taskbarCreated_ = RegisterWindowMessageW(L"TaskbarCreated");
@@ -718,7 +718,7 @@ private:
         add(menu, L"Browse clips\x2026", [this] {
             // A process of its own: its memory goes when it closes, and it can't take the buffer down.
             wchar_t exe[MAX_PATH * 4];
-            exe[GetModuleFileNameW(nullptr, exe, DWORD(std::size(exe)))] = 0;
+            exe[std::min(GetModuleFileNameW(nullptr, exe, DWORD(std::size(exe))), DWORD(std::size(exe) - 1))] = 0;
             if (INT_PTR(ShellExecuteW(nullptr, L"open", exe, L"--browse", dir_.c_str(), SW_SHOWNORMAL)) <= 32)
                 notify(L"The clip browser didn't start.");
         });
