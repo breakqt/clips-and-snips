@@ -1598,7 +1598,8 @@ private:
 
     void drawSettings() {
         if (!configProblem_.empty())
-            warning("config.json can't be used, so nothing can be changed here: " + configProblem_ + ". Fix or delete the file.");
+            warning("config.json can't be used, so nothing can be changed here: " + configProblem_ +
+                    ". Fix it with the button at the bottom, or delete the file.");
         if (!settingsProblem_.empty()) warning(settingsProblem_);
         ImGui::BeginDisabled(!configProblem_.empty());
         const float gap = ImGui::GetStyle().ItemSpacing.x, all = ImGui::GetContentRegionAvail().x;
@@ -1617,6 +1618,9 @@ private:
         drawIgnoredCard(width);
         ImGui::EndGroup();
         ImGui::EndDisabled();
+        // Works on a broken file too, which nothing above can repair.
+        if (ImGui::Button("Edit config.json"))
+            later_ = [f = L"\"" + file_.path().native() + L"\""] { ShellExecuteW(nullptr, L"open", L"notepad.exe", f.c_str(), nullptr, SW_SHOWNORMAL); };
     }
 
     void drawRecorderCard(float width) {

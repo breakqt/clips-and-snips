@@ -47,7 +47,7 @@ GPL is fine for personal use. If you later distribute it, the whole app must be 
 
 - **Audio:** saved clips start with a mix of game and mic, because most players and chat apps play only the first track. The separate game and mic tracks follow it, for editing. A mic that arrives on one side of a stereo input is put on both. Game track defaults to all system audio, which **includes Discord voices**. A "game only" switch uses Windows per-process capture where available.
 - **Game detection:** foreground window, local Steam/Epic/GOG/Battle.net/Xbox install data, and Windows' own list of known games. It reads only the process path, never game memory. The buffer runs only while a game is detected, with a manual "capture this window" override.
-- **Wrong guesses:** the tray menu offers "Rename / reassign" and "Ignore this app". Choices are remembered per exe, with an option to move existing clips.
+- **Wrong guesses:** the Settings tab offers "Rename / reassign" and "Ignore this app". Choices are remembered per exe, with an option to move existing clips.
 - **Portable:** `config.json` sits beside the exe. The log is `ClipsAndSnips.log`, also beside the exe. Clips go to `Videos\Clips and Snips` by default, or to `Videos\Clipper` if that folder exists, so clips from before the rename stay in the library. If a chosen drive is missing, it falls back there and tells you.
 - **Private:** no networking code, accounts, telemetry or update checks.
 
@@ -145,7 +145,9 @@ Agreed 2026-12-26, from your mockup. `config.json` stays as the storage; the win
   *Built 2026-12-26:* a status pill at the right of the tab bar on every tab, and a "Now recording" card at the top of Settings with the game and its own icon, buffer memory and target window. The recorder writes its state to shared memory that the window can only read, so it never waits for the window. The window looks twice a second.
   Choosing a target window is a message to the recorder. Picking the window already being recorded, or going back to automatic during a known game, keeps the buffer. Rename and ignore go through `config.json`, so the recorder follows within a second; the window moves existing clips itself, closing the open clip first if it is one of them. With nothing recording, both act on the last clip's app. Apps can be added to the ignored list from the open windows or by picking an exe, and ignoring one now also ends a recording of it started by hand.
   Release builds and all 7 headless tests pass, now including the shared state (also while it is being written) and reading icons. Not tested, as no window was opened: how the pill, card and rename box look, and every action against a running recorder.
-- [ ] **P5: Short tray menu.** Status, Save clip, Star last clip, Open Clips and Snips, Exit. Only after P3 and P4 have replaced everything it drops.
+- [x] **P5: Short tray menu.** Status, Save clip, Star last clip, Open Clips and Snips, Exit. Only after P3 and P4 have replaced everything it drops.
+  *Built 2026-12-26:* checked in the code that the Settings tab covers everything dropped: clip folder, rename / reassign, ignore and stop ignoring, target window, storage limit and save sound. "Edit config.json" had no replacement, so the Settings tab now has that button at the bottom. It also works when the file is broken and everything else there is disabled. The tray's own rename dialog is gone.
+  Release builds and all 7 headless tests pass, but none of them covers the tray or the window. Not tested: the menu on screen, its five items, and the new button.
 - [ ] **P6: New features.** Start with Windows, pause when the game is minimized, volume sliders and level meters.
 
 Where it differs from the mockup:

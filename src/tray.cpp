@@ -7,7 +7,6 @@
 #include "game_detect.h"
 #include "hotkey.h"
 #include "recorder_link.h"
-#include "resource.h"
 #include "session.h"
 #include "sleep_watch.h"
 #include "text.h"
@@ -87,49 +86,6 @@ static HICON dotIcon(COLORREF color) {
     DeleteObject(mask);
     return icon;
 }
-
-struct RenameDialog {
-    std::wstring prompt, name;
-    std::vector<std::wstring> games;
-    size_t existing = 0;
-    bool move = true;
-
-    bool show(HWND owner) {
-        return DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_RENAME), owner, proc, LPARAM(this)) == IDOK;
-    }
-    static INT_PTR CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
-        if (m == WM_INITDIALOG) {
-            SetWindowLongPtrW(h, DWLP_USER, l);
-            const auto& d = *reinterpret_cast<RenameDialog*>(l);
-            SetDlgItemTextW(h, IDC_PROMPT, d.prompt.c_str());
-            for (const auto& g : d.games) SendDlgItemMessageW(h, IDC_NAME, CB_ADDSTRING, 0, LPARAM(g.c_str()));
-            SetDlgItemTextW(h, IDC_NAME, d.name.c_str());
-            SetDlgItemTextW(h, IDC_MOVE, (L"Also move existing clips from this app (" + std::to_wstring(d.existing) + L")").c_str());
-            CheckDlgButton(h, IDC_MOVE, d.existing ? BST_CHECKED : BST_UNCHECKED);
-            EnableWindow(GetDlgItem(h, IDC_MOVE), d.existing > 0);
-            SetFocus(GetDlgItem(h, IDC_NAME));
-            return FALSE;
-        }
-        if (m != WM_COMMAND) return FALSE;
-        if (LOWORD(w) == IDCANCEL) EndDialog(h, IDCANCEL);
-        if (LOWORD(w) == IDOK) {
-            auto& d = *reinterpret_cast<RenameDialog*>(GetWindowLongPtrW(h, DWLP_USER));
-            wchar_t buf[128];
-            GetDlgItemTextW(h, IDC_NAME, buf, 128);
-            std::wstring s = buf;
-            while (!s.empty() && s.back() == L' ') s.pop_back();
-            while (!s.empty() && s.front() == L' ') s.erase(0, 1);
-            if (s.empty()) {
-                MessageBeep(MB_ICONWARNING);
-                return TRUE;
-            }
-            d.name = s;
-            d.move = IsDlgButtonChecked(h, IDC_MOVE) == BST_CHECKED;
-            EndDialog(h, IDOK);
-        }
-        return TRUE;
-    }
-};
 
 class App {
 public:
@@ -313,19 +269,6 @@ private:
             }
         }
         updateIcon();
-    }
-
-    // Applies a change made in the menu, and any the window made since the last look.
-    bool change(const std::function<void(Config&)>& edit) {
-        Config next;
-        try {
-            next = config_->update(edit);
-        } catch (const std::exception& e) {
-            notify(L"Settings not saved: " + wide(e.what()));
-            return false;
-        }
-        apply(std::move(next), false);
-        return true;
     }
 
     void registerHotkey() {
@@ -688,50 +631,13 @@ private:
 
     // ---- menu
 
-    void setLimit(double gb) {
-        if (gb > 0 && library_) {
-            Config c;
-            c.storageLimitGB = gb;
-            const auto p = library_->prune(c.storageLimitBytes(), L"", true);
-            if (!p.deleted.empty()) {
-                const std::wstring text = L"Your clips already use " + gigabytes(library_->usage().total) +
-                    L". After the next save, the oldest " + std::to_wstring(p.deleted.size()) +
-                    L" unstarred clip(s) or more will be permanently deleted, not moved to the Recycle Bin.\n\nSet this limit?";
-                if (MessageBoxW(wnd_, text.c_str(), kAppName, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND) != IDYES)
-                    return;
-            }
-        }
-        change([&](Config& c) { c.storageLimitGB = gb; });
-    }
-
-    void rename(const std::wstring& path, const std::wstring& exe, const std::wstring& game) {
-        RenameDialog d;
-        d.prompt = L"File clips from " + exe + L" under this game, now and from now on:";
-        d.name = game;
-        d.games = library_ ? library_->games() : std::vector<std::wstring>();
-        for (const auto& r : cfg_.apps)
-            if (!r.ignore && std::find(d.games.begin(), d.games.end(), r.name) == d.games.end()) d.games.push_back(r.name);
-        d.existing = library_ ? library_->countElsewhere(path, L"") : 0;
-        if (!d.show(wnd_)) return;
-        if (!change([&](Config& c) { c.setRule({path, d.name, false}); })) return;
-        log("renamed " + utf8(exe) + " to " + utf8(d.name));
-        if (!d.move || !library_) return;
-        try {
-            const auto m = library_->moveTo(path, d.name);
-            log("moved " + std::to_string(m.moved) + " clip(s), " + std::to_string(m.failed) + " failed");
-            if (m.failed) notify(std::to_wstring(m.failed) + L" clip(s) are in use and stayed where they were.");
-        } catch (const std::exception& e) {
-            notify(L"Moving the clips failed: " + wide(e.what()));
-        }
-    }
-
     // A process of its own: its memory goes when it closes, and it can't take the buffer down.
     // If one is already open, the new process brings that to the front instead.
     void openWindow() {
         wchar_t exe[MAX_PATH * 4];
         exe[std::min(GetModuleFileNameW(nullptr, exe, DWORD(std::size(exe))), DWORD(std::size(exe) - 1))] = 0;
         if (INT_PTR(ShellExecuteW(nullptr, L"open", exe, L"--browse", dir_.c_str(), SW_SHOWNORMAL)) <= 32)
-            notify(L"The clip browser didn't start.");
+            notify(L"The Clips and Snips window didn't open.");
     }
 
     void showMenu(POINT at) {
@@ -743,12 +649,9 @@ private:
             AppendMenuW(m, flags, actions.size(), text.c_str());
         };
         const auto line = [](HMENU m) { AppendMenuW(m, MF_SEPARATOR, 0, nullptr); };
-        const auto sub = [](HMENU m, HMENU child, const std::wstring& text) {
-            AppendMenuW(m, MF_POPUP, UINT_PTR(child), text.c_str());
-        };
         const HMENU menu = CreatePopupMenu();
         try {
-            if (library_) library_->refresh();  // the clip browser may have changed stars
+            if (library_) library_->refresh();  // the window may have changed stars
         } catch (const std::exception& e) {
             log(std::string("clip index not refreshed: ") + e.what());
         }
@@ -769,68 +672,7 @@ private:
                 }
             }, last->starred);
         else add(menu, L"Star last clip", nullptr);
-        add(menu, L"Browse clips\x2026", [this] { openWindow(); });
-        add(menu, L"Open clip folder", library_ ? std::function<void()>([this] {
-            ShellExecuteW(nullptr, L"open", library_->root().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        }) : nullptr);
-        line(menu);
-
-        // With no game running, the last clip's app is the one to correct.
-        std::wstring path = active_ ? active_->path : last ? last->exe : L"";
-        const std::wstring game = active_ ? active_->game : last ? last->game : L"", exe = fs::path(path).filename();
-        if (!path.empty()) {
-            add(menu, L"Rename / reassign " + menuText(game, 40) + L"\x2026", [=, this] { rename(path, exe, game); });
-            add(menu, L"Ignore this app (" + menuText(exe, 40) + L")", [=, this] {
-                change([&](Config& c) { c.setRule({path, L"", true}); });
-                if (active_ && active_->path == path) stopRecording();
-            });
-        } else {
-            add(menu, L"Rename / reassign\x2026", nullptr);
-            add(menu, L"Ignore this app", nullptr);
-        }
-        const HMENU ignored = CreatePopupMenu();
-        for (const auto& r : cfg_.apps)
-            if (r.ignore)
-                add(ignored, L"Stop ignoring " + menuText(fs::path(r.exe).filename()),
-                    [this, e = r.exe] { change([&](Config& c) { c.removeRule(e); }); });
-        if (!GetMenuItemCount(ignored)) add(ignored, L"None", nullptr);
-        sub(menu, ignored, L"Ignored apps");
-
-        const HMENU windows = CreatePopupMenu();
-        const bool manual = active_ && active_->manual;
-        add(windows, L"Automatic (games only)", [this, manual] { if (manual) stopRecording(); }, !manual);
-        line(windows);
-        for (const auto& w : listWindows()) {
-            if (w.pid == GetCurrentProcessId() || w.path.empty()) continue;
-            add(windows, menuText(w.title, 50) + L"  (" + menuText(w.exe, 30) + L")", [this, w] {
-                if (!IsWindow(w.hwnd)) return;
-                restartWith({w.hwnd, w.pid, w.path, w.exe, manualName(w.path), pictureSize(w.hwnd), true});
-            }, manual && w.hwnd == active_->hwnd);
-        }
-        sub(menu, windows, L"Capture this window");
-        line(menu);
-
-        const HMENU limits = CreatePopupMenu();
-        if (library_) {
-            const auto u = library_->usage();
-            add(limits, L"Using " + gigabytes(u.total) + L", " + gigabytes(u.starred) + L" of it starred", nullptr);
-            line(limits);
-        }
-        add(limits, L"Off (never delete)", [this] { setLimit(0); }, cfg_.storageLimitGB == 0);
-        std::vector<double> sizes{10, 25, 50, 100, 250, 500};
-        if (cfg_.storageLimitGB > 0) sizes.push_back(cfg_.storageLimitGB);
-        std::sort(sizes.begin(), sizes.end());
-        sizes.erase(std::unique(sizes.begin(), sizes.end()), sizes.end());
-        for (const double gb : sizes) {
-            wchar_t text[48];
-            swprintf_s(text, L"%g GB", gb);
-            add(limits, text, [this, gb] { setLimit(gb); }, cfg_.storageLimitGB == gb);
-        }
-        sub(menu, limits, L"Storage limit");
-        add(menu, L"Save sound", [this] { change([](Config& c) { c.saveSound = !c.saveSound; }); }, cfg_.saveSound);
-        add(menu, L"Edit config.json", [this] {
-            ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + config_->path().native() + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
-        });
+        add(menu, L"Open Clips and Snips", [this] { openWindow(); });
         line(menu);
         add(menu, L"Exit", [this] { PostQuitMessage(0); });
 
