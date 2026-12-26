@@ -198,6 +198,7 @@ public:
         wnd_ = CreateWindowExW(0, kClass, L"Clipper", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
                                int(1280 * dpi), int(800 * dpi), nullptr, nullptr, inst, nullptr);
         if (!wnd_) throw std::runtime_error("can't create the window");
+        fitToWorkArea();  // still hidden; Windows has now picked the monitor
         const BOOL dark = TRUE;
         DwmSetWindowAttribute(wnd_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof dark);
         createDevice();
@@ -323,6 +324,17 @@ private:
         });
         if (asian)
             for (const auto* f : {L"YuGothM.ttc", L"msyh.ttc", L"malgun.ttf"}) add(f, true);
+    }
+
+    // 1280x800 at 150% is taller than a 1080p screen, and the default position can push it off an edge.
+    void fitToWorkArea() {
+        MONITORINFO mi{sizeof mi};
+        RECT r;
+        if (!GetWindowRect(wnd_, &r) || !GetMonitorInfoW(MonitorFromWindow(wnd_, MONITOR_DEFAULTTONEAREST), &mi)) return;
+        const RECT& a = mi.rcWork;
+        const LONG w = std::min(r.right - r.left, a.right - a.left), h = std::min(r.bottom - r.top, a.bottom - a.top);
+        SetWindowPos(wnd_, nullptr, std::clamp(r.left, a.left, a.right - w), std::clamp(r.top, a.top, a.bottom - h), w, h,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
     }
 
     void setStyle() {
