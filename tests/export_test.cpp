@@ -334,7 +334,7 @@ int wmain(int argc, wchar_t** argv) {
         try { exportSized({clip, to, 0, 6, {}, false}, 400'000, progress, stop); } catch (const std::exception&) { stopped = true; }
         CHECK(stopped && !fs::exists(to) && !fs::exists(dir / L"trim.mp4.part"));
         for (const auto& e : fs::directory_iterator(fs::temp_directory_path()))
-            CHECK(!e.path().filename().native().starts_with(L"clipper-export-" + std::to_wstring(GetCurrentProcessId())));
+            CHECK(!e.path().filename().native().starts_with(L"ClipsAndSnips-export-" + std::to_wstring(GetCurrentProcessId())));
 
         bool threw = false;
         try { exportTrim({clip, to, 5, 4, {}, false}, progress); } catch (const std::exception&) { threw = true; }

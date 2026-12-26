@@ -21,6 +21,8 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM,
 
 namespace fs = std::filesystem;
 
+// This and the mutex names predate the app's name. They stay, so that an old
+// copy and a new one still notice each other.
 static constexpr wchar_t kClass[] = L"ClipperBrowser";
 static constexpr UINT WM_WAKE = WM_APP + 1;
 // ImGui takes a few frames per event: a quick click is a move, a press and a release.
@@ -209,7 +211,7 @@ public:
         wc.lpszClassName = kClass;
         RegisterClassExW(&wc);
         const float dpi = float(GetDpiForSystem()) / 96;
-        wnd_ = CreateWindowExW(0, kClass, L"Clipper", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+        wnd_ = CreateWindowExW(0, kClass, kAppName, WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
                                int(1280 * dpi), int(800 * dpi), nullptr, nullptr, inst, nullptr);
         if (!wnd_) throw std::runtime_error("can't create the window");
         fitToWorkArea();  // still hidden; Windows has now picked the monitor
@@ -1123,6 +1125,6 @@ int runBrowser(HINSTANCE inst, int show, const wchar_t* folder) {
     } catch (const std::exception& e) {
         error = wide(e.what());
     }
-    MessageBoxW(nullptr, error.c_str(), L"Clipper", MB_ICONERROR);
+    MessageBoxW(nullptr, error.c_str(), kAppName, MB_ICONERROR);
     return 1;
 }

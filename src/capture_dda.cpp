@@ -15,7 +15,7 @@ HRESULT DdaCapture::start(HMONITOR mon, bool hdr) {
             whyNot_ = "the monitor is rotated";
             return lastError_ = DXGI_ERROR_UNSUPPORTED;
         }
-        whyNot_ = "Windows refused; on a laptop with two GPUs, set Clipper to Power saving in Settings > Display > Graphics";
+        whyNot_ = "Windows refused; on a laptop with two GPUs, set Clips and Snips to Power saving in Settings > Display > Graphics";
         // Asked for nothing else, Windows would clip an HDR picture to 8 bits itself.
         if (auto out5 = hdr ? output.try_as<IDXGIOutput5>() : nullptr) {
             const DXGI_FORMAT want = DXGI_FORMAT_R16G16B16A16_FLOAT;

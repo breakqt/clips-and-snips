@@ -8,6 +8,8 @@
 #include <stdexcept>
 #include <string>
 
+inline constexpr wchar_t kAppName[] = L"Clips and Snips";
+
 inline std::string utf8(const std::wstring& w) { return winrt::to_string(w); }
 inline std::wstring wide(const std::string& s) { return std::wstring(winrt::to_hstring(s)); }
 

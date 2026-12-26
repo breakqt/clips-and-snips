@@ -170,6 +170,17 @@ static void library(const fs::path& root) {
     CHECK(ClipLibrary(inner).damaged() && fs::exists(inner / L"clips.json.damaged"));
 }
 
+static void defaultFolder(const fs::path& videos) {
+    fs::create_directories(videos);
+    CHECK(ClipLibrary::defaultFolderIn(videos) == videos / L"Clips and Snips");
+    put(videos / L"Clipper", 1);  // a file of that name is no clip folder
+    CHECK(ClipLibrary::defaultFolderIn(videos) == videos / L"Clips and Snips");
+    fs::remove(videos / L"Clipper");
+    fs::create_directories(videos / L"Clips and Snips");
+    fs::create_directories(videos / L"Clipper");
+    CHECK(ClipLibrary::defaultFolderIn(videos) == videos / L"Clipper");  // clips from before the rename stay in view
+}
+
 // With paths: only prints which game each is, going by what is installed here.
 int wmain(int argc, wchar_t** argv) {
     if (argc > 1) {
@@ -184,6 +195,7 @@ int wmain(int argc, wchar_t** argv) {
         config();
         detection(tmp / L"detect");
         library(tmp / L"clips");
+        defaultFolder(tmp / L"videos");
     } catch (const std::exception& e) {
         printf("FAILED: %s\n", e.what());
         ++g_failed;

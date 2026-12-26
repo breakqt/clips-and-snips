@@ -89,7 +89,7 @@ void AudioTrack::run() {
     reached_ = INT64_MAX;  // saves must not wait for this track any more
     if (!ok && notice_)
         notice_(title() + " recording stopped after an error. Clips will be missing it until the next recording session. "
-                "Details are in clipper.log.");
+                "Details are in ClipsAndSnips.log.");
     if (mm) AvRevertMmThreadCharacteristics(mm);
 }
 

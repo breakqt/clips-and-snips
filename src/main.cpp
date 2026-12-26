@@ -1,4 +1,4 @@
-// clipper-cli: the recorder without the tray, for tests and diagnosis.
+// ClipsAndSnips-cli: the recorder without the tray, for tests and diagnosis.
 #include "audio_wasapi.h"
 #include "clip_library.h"
 #include "ff.h"
@@ -27,9 +27,9 @@ static std::filesystem::path clipName(const std::filesystem::path& folder, const
 }
 
 static void usage() {
-    puts("clipper-cli --list\n"
-         "clipper-cli --replay (--window TEXT | --foreground) [options]   keep the last minute, save on a hotkey\n"
-         "clipper-cli (--window TEXT | --foreground) [options]\n\n"
+    puts("ClipsAndSnips-cli --list\n"
+         "ClipsAndSnips-cli --replay (--window TEXT | --foreground) [options]   keep the last minute, save on a hotkey\n"
+         "ClipsAndSnips-cli (--window TEXT | --foreground) [options]\n\n"
          "  --window TEXT    window whose exe or title contains TEXT\n"
          "  --foreground     whatever window is in front after the delay\n"
          "  --delay N        seconds to wait before picking the window (default 0)\n"
@@ -49,7 +49,7 @@ static void usage() {
          "With --replay, nothing is written until the hotkey:\n"
          "  --hotkey KEYS    e.g. Alt+F10 (default), Ctrl+Shift+S, Pause\n"
          "  --buffer N       seconds to keep, 5-600 (default 60)\n"
-         "  --folder DIR     default Videos\\Clipper");
+         "  --folder DIR     default Videos\\Clips and Snips, or Videos\\Clipper if it exists");
 }
 
 static int run(int argc, wchar_t** argv) {

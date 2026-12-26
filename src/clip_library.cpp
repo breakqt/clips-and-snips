@@ -14,7 +14,13 @@ fs::path ClipLibrary::defaultFolder() {
     const fs::path p = SUCCEEDED(hr) ? videos : L"";
     CoTaskMemFree(videos);
     if (p.empty()) throw std::runtime_error("Windows has no Videos folder; choose a clip folder");
-    return p / L"Clipper";
+    return defaultFolderIn(p);
+}
+
+fs::path ClipLibrary::defaultFolderIn(const fs::path& videos) {
+    std::error_code ec;
+    const fs::path old = videos / L"Clipper";
+    return fs::is_directory(old, ec) ? old : videos / kAppName;
 }
 
 std::wstring ClipLibrary::folderName(const std::wstring& game) {

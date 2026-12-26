@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(clipper LANGUAGES CXX RC)
+project(ClipsAndSnips LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -75,32 +75,32 @@ add_library(imgui STATIC
 target_compile_definitions(imgui PUBLIC UNICODE _UNICODE IMGUI_DISABLE_OBSOLETE_FUNCTIONS IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
 target_include_directories(imgui SYSTEM PUBLIC "${IMGUI_DIR}")
 
-add_executable(clipper WIN32 src/tray.cpp src/chime.cpp src/browser_ui.cpp src/player.cpp src/thumbnails.cpp src/clipper.rc)
-target_link_libraries(clipper PRIVATE core imgui gdi32 comctl32 winmm d3dcompiler delayimp)
+add_executable(ClipsAndSnips WIN32 src/tray.cpp src/chime.cpp src/browser_ui.cpp src/player.cpp src/thumbnails.cpp src/app.rc)
+target_link_libraries(ClipsAndSnips PRIVATE core imgui gdi32 comctl32 winmm d3dcompiler delayimp)
 # Only the browser compiles shaders; the recorder shouldn't carry the compiler.
-target_link_options(clipper PRIVATE /DELAYLOAD:d3dcompiler_47.dll)
+target_link_options(ClipsAndSnips PRIVATE /DELAYLOAD:d3dcompiler_47.dll)
 
 # The same recorder on a command line, for tests and diagnosis.
-add_executable(clipper-cli src/main.cpp)
-target_link_libraries(clipper-cli PRIVATE core)
+add_executable(ClipsAndSnips-cli src/main.cpp)
+target_link_libraries(ClipsAndSnips-cli PRIVATE core)
 
 file(GLOB FFMPEG_DLLS
   "${FFMPEG_DIR}/bin/avcodec-*.dll" "${FFMPEG_DIR}/bin/avformat-*.dll"
   "${FFMPEG_DIR}/bin/avutil-*.dll" "${FFMPEG_DIR}/bin/swresample-*.dll"
   "${FFMPEG_DIR}/bin/swscale-*.dll")
-add_custom_command(TARGET clipper POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${FFMPEG_DLLS} $<TARGET_FILE_DIR:clipper>)
+add_custom_command(TARGET ClipsAndSnips POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${FFMPEG_DLLS} $<TARGET_FILE_DIR:ClipsAndSnips>)
 
 # cmake --build build --config Release --target portable
 set(PORTABLE_DIR "${CMAKE_BINARY_DIR}/portable")
 add_custom_target(portable
   COMMAND ${CMAKE_COMMAND} -E rm -rf "${PORTABLE_DIR}"
-  COMMAND ${CMAKE_COMMAND} -E make_directory "${PORTABLE_DIR}/Clipper/licenses"
-  COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:clipper> ${FFMPEG_DLLS} "${PORTABLE_DIR}/Clipper"
-  COMMAND ${CMAKE_COMMAND} -E copy "${FFMPEG_DIR}/LICENSE" "${PORTABLE_DIR}/Clipper/licenses/FFmpeg.txt"
-  COMMAND ${CMAKE_COMMAND} -E copy "${IMGUI_DIR}/LICENSE.txt" "${PORTABLE_DIR}/Clipper/licenses/Dear ImGui.txt"
-  COMMAND ${CMAKE_COMMAND} -E chdir "${PORTABLE_DIR}" ${CMAKE_COMMAND} -E tar cf Clipper-portable.zip --format=zip Clipper
-  DEPENDS clipper VERBATIM)
+  COMMAND ${CMAKE_COMMAND} -E make_directory "${PORTABLE_DIR}/ClipsAndSnips/licenses"
+  COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:ClipsAndSnips> ${FFMPEG_DLLS} "${PORTABLE_DIR}/ClipsAndSnips"
+  COMMAND ${CMAKE_COMMAND} -E copy "${FFMPEG_DIR}/LICENSE" "${PORTABLE_DIR}/ClipsAndSnips/licenses/FFmpeg.txt"
+  COMMAND ${CMAKE_COMMAND} -E copy "${IMGUI_DIR}/LICENSE.txt" "${PORTABLE_DIR}/ClipsAndSnips/licenses/Dear ImGui.txt"
+  COMMAND ${CMAKE_COMMAND} -E chdir "${PORTABLE_DIR}" ${CMAKE_COMMAND} -E tar cf ClipsAndSnips-portable.zip --format=zip ClipsAndSnips
+  DEPENDS ClipsAndSnips VERBATIM)
 
 add_executable(fullscreen_window EXCLUDE_FROM_ALL tests/fullscreen_window.cpp)
 target_compile_definitions(fullscreen_window PRIVATE UNICODE _UNICODE NOMINMAX)

@@ -19,7 +19,9 @@ struct Clip {
 // from what is on disk, under a lock shared by the two.
 class ClipLibrary {
 public:
-    static std::filesystem::path defaultFolder();  // Videos\Clipper
+    static std::filesystem::path defaultFolder();  // in the user's Videos folder
+    // Clips and Snips, or Clipper (the app's old name) where that already exists.
+    static std::filesystem::path defaultFolderIn(const std::filesystem::path& videos);
     // A game's name as a folder name.
     static std::wstring folderName(const std::wstring& game);
     // Unused file name in the game's folder, which is created if needed.

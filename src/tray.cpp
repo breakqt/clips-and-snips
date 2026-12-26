@@ -150,7 +150,7 @@ public:
         wc.lpszClassName = L"ClipperTray";
         RegisterClassW(&wc);
         // A hidden normal window: message-only ones miss the taskbar and shutdown broadcasts.
-        wnd_ = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"Clipper", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
+        wnd_ = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, kAppName, WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
         if (!wnd_) throw std::runtime_error("can't create the tray window");
         SetWindowLongPtrW(wnd_, GWLP_USERDATA, LONG_PTR(this));
         addIcon();
@@ -176,7 +176,7 @@ private:
     // ---- log and notifications
 
     void openLog() {
-        const fs::path p = dir_ / L"clipper.log";
+        const fs::path p = dir_ / L"ClipsAndSnips.log";
         std::error_code ec;
         if (const auto size = fs::file_size(p, ec); !ec && size > 2'000'000) {
             fs::path old = p;
@@ -209,7 +209,7 @@ private:
         n.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
         n.uCallbackMessage = WM_TRAY;
         n.hIcon = idle_;
-        wcscpy_s(n.szTip, L"Clipper");
+        wcscpy_s(n.szTip, kAppName);
         Shell_NotifyIconW(NIM_ADD, &n);
         n.uVersion = NOTIFYICON_VERSION_4;
         Shell_NotifyIconW(NIM_SETVERSION, &n);
@@ -217,7 +217,7 @@ private:
     }
 
     void updateIcon() {
-        const std::wstring tip = L"Clipper: " + status();
+        const std::wstring tip = kAppName + (L": " + status());
         if (tip == shown_) return;
         shown_ = tip;
         auto n = iconData();
@@ -232,7 +232,7 @@ private:
         auto n = iconData();
         n.uFlags = NIF_INFO;
         n.dwInfoFlags = (problem ? NIIF_WARNING : NIIF_INFO) | NIIF_NOSOUND;
-        wcscpy_s(n.szInfoTitle, L"Clipper");
+        wcscpy_s(n.szInfoTitle, kAppName);
         wcsncpy_s(n.szInfo, text.c_str(), _TRUNCATE);
         Shell_NotifyIconW(NIM_MODIFY, &n);
     }
@@ -332,7 +332,7 @@ private:
         else log("hotkey: no raw input, error " + std::to_string(GetLastError()));
         if (!registered)
             notify(L"Another program already uses " + cfg_.hotkey +
-                   (raw ? L". Clipper still saves clips with it, but the other program may react too."
+                   (raw ? L". Clips and Snips still saves clips with it, but the other program may react too."
                         : L". Choose another hotkey in config.json."));
     }
 
@@ -501,7 +501,7 @@ private:
             resume_ = was;
             const bool often = interruptions_.size() > 3;
             resumeAt_ = now + (often ? kRetryAfter : 2);
-            if (often) notify(was.game + L" keeps being interrupted. Trying again in 30 s; details are in clipper.log.");
+            if (often) notify(was.game + L" keeps being interrupted. Trying again in 30 s; details are in ClipsAndSnips.log.");
         }
         log("stopped recording " + utf8(was.game));
         if (const auto next = std::exchange(next_, std::nullopt); next && IsWindow(next->hwnd)) startRecording(*next);
@@ -616,7 +616,7 @@ private:
     void onSaved(const SavedClip& c) {
         if (c.file.empty()) {
             if (cfg_.saveSound) playFailed();
-            notify(L"The clip was not saved. Details are in clipper.log.");
+            notify(L"The clip was not saved. Details are in ClipsAndSnips.log.");
             return;
         }
         if (cfg_.saveSound) playSaved();
@@ -656,7 +656,7 @@ private:
                 const std::wstring text = L"Your clips already use " + gigabytes(library_->usage().total) +
                     L". After the next save, the oldest " + std::to_wstring(p.deleted.size()) +
                     L" unstarred clip(s) or more will be permanently deleted, not moved to the Recycle Bin.\n\nSet this limit?";
-                if (MessageBoxW(wnd_, text.c_str(), L"Clipper", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND) != IDYES)
+                if (MessageBoxW(wnd_, text.c_str(), kAppName, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND) != IDYES)
                     return;
             }
         }
@@ -842,7 +842,7 @@ private:
             notify(wide(*std::unique_ptr<std::string>(reinterpret_cast<std::string*>(l))));
             return 0;
         case WM_FALLBACK:
-            notify(L"The clip folder in config.json isn't available. Clips go to Videos\\Clipper until it is.");
+            notify(L"The clip folder in config.json isn't available. Clips go to your Videos folder until it is.");
             return 0;
         case WM_ENDSESSION:
             if (w) shutdown();
@@ -921,9 +921,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     if (__argc > 1 && std::wstring_view(__wargv[1]) == L"--browse")
         return runBrowser(inst, show, __argc > 2 ? __wargv[2] : L"");
+    // The old name, so this and a copy from before the rename never record at once.
     const winrt::handle once(CreateMutexW(nullptr, TRUE, L"Local\\ClipperTrayRunning"));
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        MessageBoxW(nullptr, L"Clipper is already running. Look for its dot in the tray, next to the clock.", L"Clipper", MB_ICONINFORMATION);
+        MessageBoxW(nullptr, L"Clips and Snips is already running. Look for its dot in the tray, next to the clock.", kAppName, MB_ICONINFORMATION);
         return 0;
     }
     // Windows 11 slows down programs without a visible window. The recorder can't have that.
@@ -949,6 +950,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     } catch (const std::exception& e) {
         error = wide(e.what());
     }
-    MessageBoxW(nullptr, error.c_str(), L"Clipper", MB_ICONERROR);
+    MessageBoxW(nullptr, error.c_str(), kAppName, MB_ICONERROR);
     return 1;
 }

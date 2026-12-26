@@ -1,7 +1,7 @@
-# Portable Windows game clipper: plan
+# Clips and Snips: plan
 
 ## Context
-You want a small, local-only replay clipper: a RAM-only buffer, a save hotkey, separate game and mic tracks, per-game folders, quick trimming, and an export under 20 MB with readable text. It must run on any PC, whatever the GPU vendor, monitor or drive letter. The project folder is empty, so this is a fresh build.
+Clips and Snips (called Clipper until 2026-12-26) is a small, local-only replay clipper: a RAM-only buffer, a save hotkey, separate game and mic tracks, per-game folders, quick trimming, and an export under 20 MB with readable text. It must run on any PC, whatever the GPU vendor, monitor or drive letter. The project folder is empty, so this is a fresh build.
 
 **Status:** M0 is done: the fps cost passed in Diablo IV. M4, M6 and M7 are done. True exclusive fullscreen is still unproven. OpenGL games are untested but optional.
 
@@ -48,7 +48,7 @@ GPL is fine for personal use. If you later distribute it, the whole app must be 
 - **Audio:** saved clips start with a mix of game and mic, because most players and chat apps play only the first track. The separate game and mic tracks follow it, for editing. A mic that arrives on one side of a stereo input is put on both. Game track defaults to all system audio, which **includes Discord voices**. A "game only" switch uses Windows per-process capture where available.
 - **Game detection:** foreground window, local Steam/Epic/GOG/Battle.net/Xbox install data, and Windows' own list of known games. It reads only the process path, never game memory. The buffer runs only while a game is detected, with a manual "capture this window" override.
 - **Wrong guesses:** the tray menu offers "Rename / reassign" and "Ignore this app". Choices are remembered per exe, with an option to move existing clips.
-- **Portable:** `config.json` sits beside the exe. The clip folder defaults to the Windows Videos folder; if a chosen drive is missing, it falls back there and tells you.
+- **Portable:** `config.json` sits beside the exe. The log is `ClipsAndSnips.log`, also beside the exe. Clips go to `Videos\Clips and Snips` by default, or to `Videos\Clipper` if that folder exists, so clips from before the rename stay in the library. If a chosen drive is missing, it falls back there and tells you.
 - **Private:** no networking code, accounts, telemetry or update checks.
 
 ## Export tradeoffs
@@ -97,13 +97,13 @@ Each is one session, one commit, and one test you can do yourself.
   - *Safety:* off until you set a limit, because deletion is permanent (the Recycle Bin wouldn't free the space). It only touches clips the app recorded, never exports or other files, and never the clip just saved. If starred clips alone exceed the cap, it warns instead of deleting.
 
   *Pass:* games from two launchers sort correctly (a third is optional); a browser and a video player don't trigger it; with a small test cap, only the oldest unstarred clips are removed.
-  *Built 2026-12-25:* `clipper.exe` is now the tray app and `clipper-cli.exe` the old command line. Detection goes by install folder first (Steam, Epic, GOG, Battle.net, Xbox, Windows' own game list), then exe, so mod loaders and launchers in a game's folder resolve to the game. Stars live in `clips.json` in the clip folder; only clips listed there at their original size can be deleted. Unit tests cover settings, detection, pruning and moving clips. The real app filed the real `StardewModdingAPI.exe` as Stardew Valley, ignored a stand-in `chrome.exe`, and with a tiny cap kept only the newest clip. Still open: the other launchers, a real browser and video player, the sounds, tray notifications, and "Capture this window".
+  *Built 2026-12-25:* `ClipsAndSnips.exe` is now the tray app and `ClipsAndSnips-cli.exe` the old command line. Detection goes by install folder first (Steam, Epic, GOG, Battle.net, Xbox, Windows' own game list), then exe, so mod loaders and launchers in a game's folder resolve to the game. Stars live in `clips.json` in the clip folder; only clips listed there at their original size can be deleted. Unit tests cover settings, detection, pruning and moving clips. The real app filed the real `StardewModdingAPI.exe` as Stardew Valley, ignored a stand-in `chrome.exe`, and with a tiny cap kept only the newest clip. Still open: the other launchers, a real browser and video player, the sounds, tray notifications, and "Capture this window".
   *Tested 2026-12-25:* with a small cap, 20 clips were deleted oldest first, and the starred clip and clips outside the index were left alone. Chrome never triggered it. "Capture this window" worked. Diablo IV (Battle.net) was not detected, so Battle.net was added afterwards; its real install records now resolve to Diablo IV and Overwatch, not yet confirmed with a game running. Optional, untested: a game from a third launcher (Epic, GOG or Xbox).
   *Passed, recorded 2026-12-26:* Diablo IV sorted into its own folder automatically. Rename / reassign and "Ignore this app" worked from the tray. A fullscreen video player with no game open didn't trigger it (the tray dot stayed grey).
 - [x] **M5: Clip browser + lossless trim.** Thumbnails, star toggle, preview with per-track mute, I/O trim keys, export. When an export finishes: **Copy file** (pastes straight into a chat app) and **Open folder** (with the file selected).
   Clips from 2026-12-25 on have the mix as audio track 1: preview and export must use the separate tracks after it, not all three.
   *Pass:* the trimmed video stream is copied, not re-encoded, mutes apply in both preview and export, and both buttons work.
-  *Built 2026-12-25:* tray menu, "Browse clips", which runs `clipper.exe --browse` as its own process. Exports go to `Exports` in the clip folder and are never in the index, so the storage cap can't delete them. "Keep separate" puts the mix first and the single tracks after it. The tray and the browser share `clips.json` under a lock, so neither undoes the other's stars. Tests cover bit-identical video, the mutes and timing of exported sound, and the player without a window (seeks within 0.3 s, picture within 16 ms of the clock). Not tested: the editor on screen, mutes by ear, Copy file, Open folder, software-only decoding and other screen scalings.
+  *Built 2026-12-25:* tray menu, "Browse clips", which runs `ClipsAndSnips.exe --browse` as its own process. Exports go to `Exports` in the clip folder and are never in the index, so the storage cap can't delete them. "Keep separate" puts the mix first and the single tracks after it. The tray and the browser share `clips.json` under a lock, so neither undoes the other's stars. Tests cover bit-identical video, the mutes and timing of exported sound, and the player without a window (seeks within 0.3 s, picture within 16 ms of the clock). Not tested: the editor on screen, mutes by ear, Copy file, Open folder, software-only decoding and other screen scalings.
   *Passed 2026-12-25:* you ran through stars, mutes, trim, export and the file buttons. Added afterwards and done: vertical volume meters beside the picture, one per track plus a master with a playback volume slider that leaves exports alone.
 - [x] **M6: 20 MB export.** Same Copy file / Open folder buttons when it finishes.
   *Pass:* 15, 30 and 60 s clips all land under the cap, and you judge HUD text readable at each length.
@@ -122,13 +122,47 @@ Each is one session, one commit, and one test you can do yourself.
   - *HDR:* on an HDR monitor both backends capture in Windows' linear format and a shader converts it. SDR white lands at 243 of 255, to leave room for highlights. Switching HDR on or off is noticed within a second.
   - *Pointer:* drawn into DDA recordings, including pointers that invert what is under them.
   - *Interruptions:* sleep, a GPU driver reset, or moving to a monitor on another GPU ends the recording and starts a new one, so the buffer starts empty. Before, hours of sleep would have ended up in the next clip as silence and a frozen picture.
-  - *Zip:* `cmake --build build --config Release --target portable` makes `portable/Clipper-portable.zip` in the build folder, 53 MB (136 MB unpacked). Rebuilt 2026-12-26 with 70% AV1 bitrate (`3ba424b`) and the 20 MB export cap (`4ea72c5`). It holds no `config.json`: the app writes one on first run, with `exportLimitMB` at 20.
+  - *Zip:* `cmake --build build --config Release --target portable` makes `portable/ClipsAndSnips-portable.zip` in the build folder, 53 MB (136 MB unpacked). Rebuilt 2026-12-26 with 70% AV1 bitrate (`3ba424b`) and the 20 MB export cap (`4ea72c5`). It holds no `config.json`: the app writes one on first run, with `exportLimitMB` at 20.
   - *Tests:* `picture_test` covers the pointer, HDR conversion, resolution changes with letterboxing, and the sleep check, on GPU textures without a window. The unpacked DLLs load from another drive with only System32 on the PATH.
   - *Not tested:* a real HDR monitor, real driver resets, two GPUs, and Windows 10. Optional, untested: a clean second PC. Game-only audio needs Windows 10 build 20348 or later; on older versions that track is silent.
   *Passed live, recorded 2026-12-26:*
   - Windows cursor in fullscreen, no trailing: pass.
   - Resolution change mid-session: pass.
   - Recovery after sleep and wake: pass.
+
+### The window takes over from `config.json` and the tray menu
+Agreed 2026-12-26, from your mockup. `config.json` stays as the storage; the window becomes the way to change it. One piece per session.
+
+- [x] **P1: Rename to Clips and Snips.** Window titles, messages, tray, log, zip and `ClipsAndSnips.exe`. The hidden mutex and window class names keep the old name, so an old copy and a new one never record at once.
+  *Pass:* the zip holds only the new names, and existing clips still show.
+  *Built 2026-12-26:* all 7 headless tests pass, including the folder rule. `ClipsAndSnips-portable.zip` (53 MB) unpacks to a `ClipsAndSnips` folder with nothing under the old name. Not tested: the app running, so the tray, the messages and your existing clips in the library are still to be looked at. To upgrade, quit the old app first and copy `config.json` across.
+- [ ] **P2: Window shell.** The theme below, and the Library, Editor and Settings tabs. Left-clicking the tray icon opens the window; right-clicking still opens the menu.
+- [ ] **P3: Settings that already exist.** Capture mode, buffer length, hotkey, chime, microphone, storage limit, clip folder, export size and codec, ignored apps. The tray and the window both write `config.json`, so neither may undo the other's change.
+- [ ] **P4: Live link to the recorder.** Recording status, active game, buffer memory, target window, rename / reassign and ignore. The window stays a separate process, so a crash there can't lose the buffer.
+- [ ] **P5: Short tray menu.** Status, Save clip, Star last clip, Open Clips and Snips, Exit. Only after P3 and P4 have replaced everything it drops.
+- [ ] **P6: New features.** Start with Windows, pause when the game is minimized, volume sliders and level meters.
+
+Where it differs from the mockup:
+- *Audio:* a System / Game only / Off picker plus the microphone, not three tracks. Recording both would double the game's sound.
+- *Exports:* the size limit and codec, not on/off presets. Lossless or small is chosen per clip.
+- *Skip desktop recording:* left out. Automatic capture already records only games.
+- *Ignored apps:* not "Ignored Apps & Overlays". Ignoring a program doesn't stop its overlay interfering with DDA.
+- *Storage ring:* free space is an empty section, and the note says "Oldest unstarred clips are deleted".
+- *Cover art:* the game's own icon, because covers would need networking.
+- *Notification bell:* left out; there is no history to show.
+- *Clip folder:* changing it affects new clips only. The window says that existing clips stay in the old folder and leave the library view.
+
+**Theme:** your five colours with the light and dark roles swapped. A lavender window is about 68% as bright as white, a flashbang beside a dark game. Ratios are WCAG contrast; text needs 4.5, controls 3.
+| Role | Colour | Contrast |
+|---|---|---|
+| Window background | `#25212c`, a darker plum-charcoal | |
+| Panels | `#332e3c` plum-charcoal | |
+| Text, switches that are on | `#d8d4f2` lavender | 11.0 on the window, 9.2 on panels |
+| Borders of controls, secondary text | `#c4b2bc` dusty mauve | 7.8 / 6.5 |
+| Hints, secondary accents | `#a29587` taupe | 5.4 / 4.5 |
+| Selected and primary buttons | `#846c5b` warm brown, with white text | white on it 4.9 |
+
+Brown is only 2.7 against panels, so a brown control there also gets a mauve border. Brown is never used for text.
 
 Files for M1: `CMakeLists.txt`, `src/main.cpp`, `src/capture_wgc.*`, `src/capture_dda.*`, `src/capture_switch.*`, `src/converter.*`, `src/encoder.*`, `src/muxer.*`. M3 added `src/audio_*`. M4 added `src/tray.cpp`, `game_detect`, `clip_library`, `config`, `chime` and `session` (the recording loop, out of `main.cpp`). M5 added `browser_ui`, `player`, `thumbnails`, `media_file` and `exporter`, and Dear ImGui 1.93.1 in `third_party/imgui`. M6 added `sized_export`. M7 added `displays`, `pointer`, `sleep_watch.h` and `shaders.hlsl`.
 

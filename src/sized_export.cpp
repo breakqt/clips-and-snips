@@ -48,7 +48,7 @@ namespace {
 struct TempFolder {
     fs::path path;
     TempFolder() {
-        path = fs::temp_directory_path() / (L"clipper-export-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+        path = fs::temp_directory_path() / (L"ClipsAndSnips-export-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
         fs::create_directories(path);
     }
     ~TempFolder() {

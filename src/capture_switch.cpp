@@ -214,7 +214,7 @@ void CaptureSwitch::onWgcFail(double now) {
     log_("WARNING: WGC failed " + std::to_string(wgcFails_) + " times in a row, still retrying: " + wgc_.whyNot());
     if (notice_)
         notice_("Window capture keeps failing, so no new video is being recorded. "
-                "Still retrying; details are in clipper.log.");
+                "Still retrying; details are in ClipsAndSnips.log.");
 }
 
 bool CaptureSwitch::tickWgc(Converter& conv, double now) {
