@@ -1,12 +1,15 @@
 #include "browser_ui.h"
+#include "audio_wasapi.h"
 #include "clip_library.h"
 #include "config.h"
 #include "exporter.h"
+#include "hotkey.h"
 #include "player.h"
 #include "sized_export.h"
 #include "text.h"
 #include "thumbnails.h"
 #include <algorithm>
+#include <cfloat>
 #include <d3dcompiler.h>
 #include <dwmapi.h>
 #include <imgui.h>
@@ -72,6 +75,12 @@ static std::string clock(double t, bool fraction = true) {
         const int64_t s = std::llround(std::max(t, 0.0));
         snprintf(buf, sizeof buf, "%lld:%02lld", s / 60, s % 60);
     }
+    return buf;
+}
+
+static std::string gigabytes(int64_t bytes) {
+    char buf[32];
+    snprintf(buf, sizeof buf, "%.1f GB", double(bytes) / (1024.0 * 1024 * 1024));
     return buf;
 }
 
@@ -221,10 +230,26 @@ private:
     SIZE size_{};
 };
 
+// Where the recorder puts its clips, by the same rule.
+static fs::path recorderFolder(const ConfigFile& file, const Config& cfg) {
+    std::error_code ec;
+    if (!cfg.clipFolder.empty()) {
+        const fs::path p = (file.path().parent_path() / cfg.clipFolder).lexically_normal();
+        if (fs::is_directory(p, ec)) return p;
+    }
+    const fs::path videos = ClipLibrary::defaultFolder();
+    fs::create_directories(videos);
+    return videos;
+}
+
+static int64_t exportLimit(const Config& cfg) { return std::llround(cfg.exportLimitMB * 1e6); }
+
 class Browser {
 public:
-    Browser(HINSTANCE inst, int show, fs::path root, int64_t limitBytes, bool av1)
-        : library_(std::move(root)), av1_(av1), limitBytes_(limitBytes) {
+    // No root = the recorder's clip folder. A config that couldn't be read comes with its problem.
+    Browser(HINSTANCE inst, int show, const fs::path& root, ConfigFile file, Config cfg, std::string configProblem)
+        : file_(std::move(file)), cfg_(std::move(cfg)), configProblem_(std::move(configProblem)),
+          library_(root.empty() ? recorderFolder(file_, cfg_) : root), av1_(cfg_.exportCodec == L"av1"), limitBytes_(exportLimit(cfg_)) {
         WNDCLASSEXW wc{sizeof wc};
         wc.lpfnWndProc = [](HWND h, UINT m, WPARAM w, LPARAM l) -> LRESULT {
             auto* b = reinterpret_cast<Browser*>(GetWindowLongPtrW(h, GWLP_USERDATA));
@@ -247,8 +272,7 @@ public:
         const auto wake = [h = wnd_] { PostMessageW(h, WM_WAKE, 0, 0); };
         thumbs_ = std::make_unique<Thumbnails>(dev_.get(), wake);
         scan();
-        watch_ = FindFirstChangeNotificationW(library_.root().c_str(), TRUE,
-                                              FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_SIZE);
+        watchFolder();
 
         ImGui::CreateContext();
         ImGui::GetIO().IniFilename = nullptr;
@@ -265,7 +289,7 @@ public:
         cancel_ = true;  // stops a small export; a lossless one takes a moment, so it finishes
         if (exportThread_.joinable()) exportThread_.join();
         SetWindowLongPtrW(wnd_, GWLP_USERDATA, 0);
-        if (watch_ != INVALID_HANDLE_VALUE) FindCloseChangeNotification(watch_);
+        unwatchFolder();
         player_.reset();
         thumbs_.reset();
         ImGui_ImplDX11_Shutdown();
@@ -290,6 +314,17 @@ public:
             if (rescanAt_ && nowSec() >= rescanAt_) {
                 rescanAt_ = 0;
                 scan();
+                busy_ = kSettle;
+            }
+            if (nowSec() >= configCheckAt_) {
+                configCheckAt_ = nowSec() + 0.5;
+                if (file_.changed()) {
+                    loadConfig();
+                    busy_ = kSettle;
+                }
+            }
+            if (later_) {
+                std::exchange(later_, nullptr)();
                 busy_ = kSettle;
             }
             const bool hidden = IsIconic(wnd_) || occluded_;
@@ -407,6 +442,11 @@ private:
     }
 
     LRESULT handle(HWND h, UINT m, WPARAM w, LPARAM l) {
+        if (hotkeyInput(m, w, l)) {
+            if (m == WM_SYSKEYUP) ImGui_ImplWin32_WndProcHandler(h, m, w, l);  // it may have seen the key go down
+            return 0;
+        }
+        if (m == WM_KILLFOCUS) listening_ = false;
         if (ImGui_ImplWin32_WndProcHandler(h, m, w, l)) return TRUE;
         switch (m) {
         case WM_SIZE:
@@ -467,6 +507,32 @@ private:
 
     // ---- clips
 
+    void watchFolder() {
+        watch_ = FindFirstChangeNotificationW(library_.root().c_str(), TRUE,
+                                              FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_SIZE);
+    }
+
+    void unwatchFolder() {
+        if (watch_ != INVALID_HANDLE_VALUE) FindCloseChangeNotification(watch_);
+        watch_ = INVALID_HANDLE_VALUE;
+    }
+
+    // Shows another folder's clips. An export that is running still goes to the old one.
+    void openFolder(const fs::path& root) {
+        if (root == library_.root()) return;
+        ClipLibrary next(root);
+        const Tab tab = tab_;
+        close();
+        tab_ = tab == Tab::Editor ? Tab::Library : tab;
+        problem_.clear();
+        exported_.clear();
+        note_.clear();
+        unwatchFolder();
+        library_ = std::move(next);
+        watchFolder();
+        scan();
+    }
+
     void scan() {
         try {
             library_.refresh();
@@ -502,6 +568,7 @@ private:
         for (const auto& i : items_) groups_.insert(i.group);
         if (!group_.empty() && !groups_.contains(group_)) group_.clear();
         // The preview holds its clip open, so that one can't have been deleted.
+        if (tab_ == Tab::Settings) refreshStorage();
     }
 
     void toggleStar(const std::wstring& file) {
@@ -544,6 +611,168 @@ private:
     void show(Tab tab) {
         if (tab != Tab::Editor && player_) player_->pause();
         tab_ = tab;
+        listening_ = false;
+        hotkeyNote_.clear();
+        if (tab == Tab::Settings) {
+            refreshStorage();
+            refreshMicrophones();
+        }
+    }
+
+    // ---- settings
+
+    // Takes over settings from the file, whoever changed them.
+    void apply(Config next) {
+        const Config old = std::exchange(cfg_, std::move(next));
+        configProblem_.clear();
+        limitBytes_ = exportLimit(cfg_);
+        if (old.exportCodec != cfg_.exportCodec) av1_ = cfg_.exportCodec == L"av1";
+        try {
+            if (old.clipFolder != cfg_.clipFolder) openFolder(recorderFolder(file_, cfg_));
+        } catch (const std::exception& e) {
+            settingsProblem_ = std::string("The clip folder can't be shown: ") + e.what();
+        }
+        if (tab_ == Tab::Settings) refreshStorage();
+    }
+
+    void loadConfig() {
+        try {
+            apply(file_.load());
+        } catch (const std::exception& e) {
+            configProblem_ = e.what();
+        }
+    }
+
+    // The recorder notices the new file within a second.
+    void change(const std::function<void(Config&)>& edit) {
+        settingsProblem_.clear();
+        try {
+            apply(file_.update(edit));
+        } catch (const std::exception& e) {
+            settingsProblem_ = std::string("Not saved: ") + e.what();
+        }
+    }
+
+    void refreshStorage() {
+        storage_ = {};
+        try {
+            const fs::path folder = recorderFolder(file_, cfg_);
+            storage_.clips = folder == library_.root() ? library_.usage() : ClipLibrary(folder).usage();
+            ULARGE_INTEGER free{}, total{};
+            if (GetDiskFreeSpaceExW(folder.c_str(), &free, &total, nullptr)) {
+                storage_.free = int64_t(free.QuadPart);
+                storage_.total = int64_t(total.QuadPart);
+            }
+            storage_.folder = utf8(folder.native());
+        } catch (const std::exception& e) {
+            settingsProblem_ = std::string("The clip folder can't be read: ") + e.what();
+        }
+    }
+
+    void refreshMicrophones() {
+        mics_.clear();
+        try {
+            for (const auto& m : AudioDevices().microphones())
+                if (std::find(mics_.begin(), mics_.end(), m.name) == mics_.end()) mics_.push_back(m.name);
+        } catch (const std::exception&) {
+            // The list then has only the default and Off.
+        } catch (const winrt::hresult_error&) {
+        }
+    }
+
+    // Asks first if the storage limit would delete clips that are in this folder now.
+    bool confirmLimit(const fs::path& folder, double gb, const wchar_t* question) {
+        if (gb <= 0) return true;
+        Config c;
+        c.storageLimitGB = gb;
+        ClipLibrary library(folder);
+        const auto p = library.prune(c.storageLimitBytes(), L"", true);
+        if (p.deleted.empty()) return true;
+        const std::wstring text = L"The clips in this folder already use " + wide(gigabytes(library.usage().total)) +
+            L". After the next save, the oldest " + std::to_wstring(p.deleted.size()) +
+            L" unstarred clip(s) or more will be permanently deleted, not moved to the Recycle Bin.\n\n" + question;
+        return MessageBoxW(wnd_, text.c_str(), kAppName, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
+    }
+
+    void setLimit(double gb) {
+        settingsProblem_.clear();
+        try {
+            if (confirmLimit(recorderFolder(file_, cfg_), gb, L"Set this limit?")) change([gb](Config& c) { c.storageLimitGB = gb; });
+        } catch (const std::exception& e) {
+            settingsProblem_ = std::string("Not saved: ") + e.what();
+        }
+    }
+
+    void setFolder(const std::wstring& folder) {  // empty = the default one
+        settingsProblem_.clear();
+        try {
+            Config c = cfg_;
+            c.clipFolder = folder;
+            const fs::path to = recorderFolder(file_, c);
+            // Better to hear it now than when a clip is lost.
+            const winrt::file_handle test(CreateFileW((to / L"clips and snips test.tmp").c_str(), GENERIC_WRITE, 0, nullptr,
+                                                      CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr));
+            if (!test) throw std::runtime_error("no files can be written to " + utf8(to.native()));
+            if (confirmLimit(to, cfg_.storageLimitGB, L"Use this folder?")) change([&](Config& n) { n.clipFolder = folder; });
+        } catch (const std::exception& e) {
+            settingsProblem_ = std::string("Not saved: ") + e.what();
+        }
+    }
+
+    void pickFolder() {
+        com_ptr<IFileOpenDialog> d;
+        if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(d.put())))) {
+            settingsProblem_ = "The folder picker didn't open.";
+            return;
+        }
+        FILEOPENDIALOGOPTIONS options = 0;
+        d->GetOptions(&options);
+        d->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+        d->SetTitle(L"Folder for new clips");
+        com_ptr<IShellItem> item;
+        if (SUCCEEDED(SHCreateItemFromParsingName(wide(storage_.folder).c_str(), nullptr, IID_PPV_ARGS(item.put())))) d->SetFolder(item.get());
+        item = nullptr;
+        wchar_t* path = nullptr;
+        if (FAILED(d->Show(wnd_)) || FAILED(d->GetResult(item.put())) || FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) return;
+        const std::wstring folder = path;
+        CoTaskMemFree(path);
+        setFolder(folder);
+    }
+
+    // While the hotkey button waits for keys, they come here. True = nobody else gets this one.
+    bool hotkeyInput(UINT m, WPARAM w, LPARAM l) {
+        const bool down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN, typed = m == WM_CHAR || m == WM_SYSCHAR;
+        // What the chosen keys still send until another one goes down: Alt+Space would open the window's menu.
+        if (down && !(l & (1 << 30))) swallow_ = false;
+        if (!listening_) return swallow_ && (down || typed || m == WM_SYSKEYUP);
+        if (typed) return true;
+        const bool printScreen = (m == WM_KEYUP || m == WM_SYSKEYUP) && w == VK_SNAPSHOT;  // sends nothing else
+        if (!down && !printScreen) return m == WM_SYSKEYUP;
+        if (m == WM_SYSKEYDOWN && w == VK_F4) return false;  // still closes the window
+        if (w == VK_SHIFT || w == VK_CONTROL || w == VK_MENU || w == VK_LWIN || w == VK_RWIN) return true;
+        const auto held = [](int vk) { return GetKeyState(vk) < 0; };
+        Hotkey hk;
+        hk.mods = (held(VK_CONTROL) ? MOD_CONTROL : 0) | (held(VK_MENU) ? MOD_ALT : 0) | (held(VK_SHIFT) ? MOD_SHIFT : 0) |
+                  (held(VK_LWIN) || held(VK_RWIN) ? MOD_WIN : 0);
+        hk.vk = UINT(w);
+        hotkeyNote_.clear();
+        if (w != VK_ESCAPE) {
+            const std::wstring text = hk.text();
+            if (text.empty()) {
+                hotkeyNote_ = "That key can't be used. Try a letter, a digit or an F key.";
+                return true;
+            }
+            try {
+                Hotkey::parse(text);
+            } catch (const std::exception&) {  // the one rule text() doesn't cover
+                hotkeyNote_ = "Add Ctrl, Alt or Win, or that key stops working everywhere else.";
+                return true;
+            }
+            change([&](Config& c) { c.hotkey = text; });
+        }
+        listening_ = false;
+        swallow_ = true;
+        return true;
     }
 
     // ---- actions
@@ -720,8 +949,9 @@ private:
             drawEditor();
             ImGui::EndChild();
         } else {
-            ImGui::TextUnformatted("Settings aren't in this window yet.");
-            ImGui::TextDisabled("Until they are, right-click the tray icon to change them.");
+            ImGui::BeginChild("settings");
+            drawSettings();
+            ImGui::EndChild();
         }
         ImGui::End();
     }
@@ -744,7 +974,7 @@ private:
     }
 
     // Selected rows are brown, so their text is white.
-    static bool gameRow(const char* name, bool selected) {
+    static bool listRow(const char* name, bool selected) {
         if (selected) ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32_WHITE);
         ImGui::PushID(name);
         const bool picked = ImGui::Selectable("##g", selected);
@@ -769,10 +999,10 @@ private:
         const bool full = tab_ == Tab::Library;
         ImGui::SetNextItemWidth(full ? 260 * scale_ : ImGui::GetContentRegionAvail().x);
         if (ImGui::BeginCombo("##game", group_.empty() ? "All games" : group_.c_str())) {
-            if (gameRow("All games", group_.empty())) group_.clear();
+            if (listRow("All games", group_.empty())) group_.clear();
             ImGui::PushID("games");  // one could be called "All games"
             for (const auto& g : groups_)
-                if (gameRow(g.c_str(), g == group_)) group_ = g;
+                if (listRow(g.c_str(), g == group_)) group_ = g;
             ImGui::PopID();
             ImGui::EndCombo();
         }
@@ -1102,6 +1332,274 @@ private:
         dl->AddRectFilled({px - 1 * scale_, at.y}, {px + 1 * scale_, at.y + h + 2 * scale_}, IM_COL32_WHITE);
     }
 
+    // ---- drawing the settings
+
+    static void hint(const char* text) {
+        ImGui::PushStyleColor(ImGuiCol_Text, kTaupe);
+        ImGui::TextWrapped("%s", text);
+        ImGui::PopStyleColor();
+    }
+
+    static void warning(const std::string& text) {
+        ImGui::PushStyleColor(ImGuiCol_Text, kProblem);
+        ImGui::TextWrapped("%s", text.c_str());
+        ImGui::PopStyleColor();
+    }
+
+    // The next control fills the rest of the line.
+    void label(const char* text) const {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(text);
+        ImGui::SameLine(140 * scale_);
+        ImGui::SetNextItemWidth(-FLT_MIN);
+    }
+
+    static void card(const char* title, float width) {
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, kPanel);
+        ImGui::BeginChild(title, {width, 0}, ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
+        ImGui::PopStyleColor();
+        ImGui::PushStyleColor(ImGuiCol_Text, kMauve);
+        ImGui::SeparatorText(title);
+        ImGui::PopStyleColor();
+    }
+
+    using Options = std::vector<std::pair<std::wstring, std::string>>;  // value and name
+
+    // Something else, typed into config.json by hand, shows as it is.
+    static std::optional<std::wstring> choice(const char* id, const std::wstring& now, const Options& options) {
+        std::optional<std::wstring> picked;
+        const auto is = std::find_if(options.begin(), options.end(), [&](const auto& o) { return o.first == now; });
+        if (ImGui::BeginCombo(id, (is == options.end() ? utf8(now) : is->second).c_str())) {
+            for (const auto& [value, name] : options)
+                if (listRow(name.c_str(), value == now) && value != now) picked = value;
+            ImGui::EndCombo();
+        }
+        return picked;
+    }
+
+    // The usual values, and a box for any other. `zero` is the name of 0, if that means something.
+    std::optional<double> number(const char* id, double now, std::vector<double> usual, const char* format, const char* zero = nullptr) {
+        const auto text = [&](double v) {
+            char buf[48];
+            snprintf(buf, sizeof buf, format, v);
+            return std::string(v == 0 && zero ? zero : buf);
+        };
+        std::optional<double> picked;
+        if (ImGui::BeginCombo(id, text(now).c_str(), ImGuiComboFlags_HeightLarge)) {
+            if (ImGui::IsWindowAppearing()) other_ = now;
+            usual.push_back(now);
+            std::sort(usual.begin(), usual.end());
+            usual.erase(std::unique(usual.begin(), usual.end()), usual.end());
+            for (const double v : usual)
+                if (listRow(text(v).c_str(), v == now)) picked = v;
+            ImGui::Separator();
+            ImGui::SetNextItemWidth(90 * scale_);
+            ImGui::InputDouble("##other", &other_, 0, 0, "%g");
+            const bool enter = ImGui::IsItemDeactivated() &&
+                               (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false));
+            ImGui::SameLine();
+            if (ImGui::Button("Set") || enter) {
+                picked = other_;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndCombo();
+        }
+        return picked && *picked != now ? picked : std::nullopt;
+    }
+
+    void drawSettings() {
+        if (!configProblem_.empty())
+            warning("config.json can't be used, so nothing can be changed here: " + configProblem_ + ". Fix or delete the file.");
+        if (!settingsProblem_.empty()) warning(settingsProblem_);
+        ImGui::BeginDisabled(!configProblem_.empty());
+        const float gap = ImGui::GetStyle().ItemSpacing.x, all = ImGui::GetContentRegionAvail().x;
+        const bool two = all >= 760 * scale_;
+        const float width = two ? std::floor((all - gap) / 2) : all;
+        ImGui::BeginGroup();
+        drawRecordingCard(width);
+        drawSoundCard(width);
+        drawExportCard(width);
+        ImGui::EndGroup();
+        if (two) ImGui::SameLine();
+        ImGui::BeginGroup();
+        drawSavingCard(width);
+        drawStorageCard(width);
+        drawIgnoredCard(width);
+        ImGui::EndGroup();
+        ImGui::EndDisabled();
+    }
+
+    void drawRecordingCard(float width) {
+        card("Recording", width);
+        label("Capture mode");
+        if (const auto v = choice("##capture", cfg_.capture, {{L"auto", "Automatic"}, {L"wgc", "Window (WGC)"}, {L"dda", "Whole monitor (DDA)"}}))
+            change([&](Config& c) { c.capture = *v; });
+        label("Buffer length");
+        if (!sliding_) seconds_ = cfg_.bufferSeconds;
+        ImGui::SliderInt("##buffer", &seconds_, 5, 600, "%d s", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
+        sliding_ = ImGui::IsItemActive();
+        // Only once it is let go: each change starts the buffer over.
+        if (ImGui::IsItemDeactivatedAfterEdit() && seconds_ != cfg_.bufferSeconds) change([&](Config& c) { c.bufferSeconds = seconds_; });
+        label("Frame rate");
+        if (const auto v = number("##fps", cfg_.fps, {30, 60, 120}, "%g fps")) change([&](Config& c) { c.fps = int(std::clamp(*v, 0.0, 1e6)); });
+        label("Bitrate");
+        if (const auto v = number("##bitrate", cfg_.bitrateMbps, {0, 15, 30, 50, 80}, "%g Mbps", "Automatic"))
+            change([&](Config& c) { c.bitrateMbps = *v; });
+        label("Encoder");
+        if (const auto v = choice("##encoder", cfg_.encoder, {{L"", "Automatic"}, {L"libx264", "Processor (libx264)"}}))
+            change([&](Config& c) { c.encoder = *v; });
+        ImGui::BeginDisabled(!cfg_.encoder.empty());  // a chosen encoder has its own codec
+        label("Codec");
+        if (const auto v = choice("##codec", cfg_.recordCodec, {{L"h264", "H.264"}, {L"av1", "AV1, if the GPU can"}}))
+            change([&](Config& c) { c.recordCodec = *v; });
+        ImGui::EndDisabled();
+        hint("Changing these or the sound sources while a game is being recorded starts its buffer over.");
+        ImGui::EndChild();
+    }
+
+    void drawSoundCard(float width) {
+        card("Sound", width);
+        label("PC sound");
+        const float gap = ImGui::GetStyle().ItemSpacing.x, w = std::floor((ImGui::GetContentRegionAvail().x - gap * 2) / 3);
+        const std::pair<const wchar_t*, const char*> sources[] = {{L"system", "System"}, {L"game", "Game only"}, {L"none", "Off"}};
+        for (const auto& [value, name] : sources) {
+            if (value != sources[0].first) ImGui::SameLine();
+            if (cfg_.audio == value) brownButton(name, {w, 0});
+            else if (ImGui::Button(name, {w, 0})) change([&, v = value](Config& c) { c.audio = v; });
+        }
+        label("Microphone");
+        Options mics{{L"default", "Windows default"}, {L"none", "Off"}};
+        for (const auto& m : mics_) mics.emplace_back(m, utf8(m));
+        // The recorder takes any microphone whose name contains this one.
+        const auto same = [&](const std::wstring& m) { return lower(m).find(lower(cfg_.microphone)) != std::wstring::npos; };
+        if (cfg_.microphone != L"default" && cfg_.microphone != L"none" && std::find(mics_.begin(), mics_.end(), cfg_.microphone) == mics_.end())
+            mics.emplace_back(cfg_.microphone, utf8(cfg_.microphone) + (std::any_of(mics_.begin(), mics_.end(), same) ? "" : " (not connected)"));
+        if (const auto v = choice("##mic", cfg_.microphone, mics)) change([&](Config& c) { c.microphone = *v; });
+        hint("Game only leaves out voice chat and music. On older versions of Windows 10 it records silence.");
+        ImGui::EndChild();
+    }
+
+    void drawExportCard(float width) {
+        card("Small exports", width);
+        label("Size limit");
+        if (const auto v = number("##exportLimit", cfg_.exportLimitMB, {10, 20, 50, 100}, "%g MB")) change([&](Config& c) { c.exportLimitMB = *v; });
+        label("Codec");
+        if (const auto v = choice("##exportCodec", cfg_.exportCodec, {{L"h264", "H.264"}, {L"av1", "AV1"}})) change([&](Config& c) { c.exportCodec = *v; });
+        hint("AV1 is sharper at the same size, but some older phones and PCs can't play it.");
+        ImGui::EndChild();
+    }
+
+    void drawSavingCard(float width) {
+        card("Saving clips", width);
+        label("Hotkey");
+        if (listening_) {
+            if (brownButton("Press the new keys, or Esc", {-FLT_MIN, 0})) listening_ = false;
+        } else if (ImGui::Button((utf8(cfg_.hotkey) + "##hotkey").c_str(), {-FLT_MIN, 0})) {
+            listening_ = true;
+            hotkeyNote_.clear();
+        }
+        if (!hotkeyNote_.empty()) warning(hotkeyNote_);
+        bool chime = cfg_.saveSound;
+        if (ImGui::Checkbox("Play a sound when a clip is saved", &chime)) change([&](Config& c) { c.saveSound = chime; });
+        ImGui::Spacing();
+        ImGui::TextUnformatted("Clip folder");
+        ImGui::PushStyleColor(ImGuiCol_Text, kMauve);
+        ImGui::TextWrapped("%s", storage_.folder.c_str());
+        ImGui::PopStyleColor();
+        // Dialogs wait until this frame is done.
+        if (ImGui::Button("Change\xE2\x80\xA6")) later_ = [this] { pickFolder(); };
+        ImGui::SameLine();
+        if (ImGui::Button("Open")) later_ = [f = wide(storage_.folder)] { ShellExecuteW(nullptr, L"open", f.c_str(), nullptr, nullptr, SW_SHOWNORMAL); };
+        if (!cfg_.clipFolder.empty()) {
+            ImGui::SameLine();
+            if (ImGui::Button("Use default")) later_ = [this] { setFolder(L""); };
+            const fs::path wanted = (file_.path().parent_path() / cfg_.clipFolder).lexically_normal();
+            if (utf8(wanted.native()) != storage_.folder) warning(utf8(wanted.native()) + " isn't available, so clips go here until it is.");
+        }
+        hint("A new folder is for new clips only. Existing clips stay in the old folder and leave the library view.");
+        ImGui::EndChild();
+    }
+
+    void drawStorageCard(float width) {
+        card("Storage", width);
+        const float r = 54 * scale_, thick = 13 * scale_;
+        const ImVec2 at = ImGui::GetCursorScreenPos(), mid{at.x + r, at.y + r};
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const double total = double(std::max<int64_t>(storage_.total, 1)), clips = double(storage_.clips.total);
+        // Free space is the part left empty. Even a few clips stay visible on a large drive.
+        const float ofClips = clips > 0 ? std::clamp(float(clips / total), 0.015f, 1.f) : 0;
+        const float used = storage_.total ? std::clamp(float(1 - double(storage_.free) / total), ofClips, 1.f) : 0;
+        const auto arc = [&](float from, float to, ImU32 colour) {
+            if (to <= from) return;
+            constexpr float kTurn = 6.2831853f;
+            dl->PathArcTo(mid, r - thick / 2, (from - 0.25f) * kTurn, (to - 0.25f) * kTurn);
+            dl->PathStroke(colour, thick);
+        };
+        arc(0, ofClips, kText);
+        arc(ofClips, used, kTaupe);
+        dl->AddCircle(mid, r, kMauve);
+        dl->AddCircle(mid, r - thick, kMauve);
+        char free[32];
+        snprintf(free, sizeof free, "%.0f GB", double(storage_.free) / (1024.0 * 1024 * 1024));
+        const float line = ImGui::GetTextLineHeight();
+        const auto centred = [&](const char* text, float y, ImU32 colour) {
+            dl->AddText({mid.x - ImGui::CalcTextSize(text).x / 2, y}, colour, text);
+        };
+        centred(storage_.total ? free : "?", mid.y - line, kText);
+        centred("free", mid.y, kMauve);
+        ImGui::Dummy({r * 2, r * 2});
+        ImGui::SameLine(0, 16 * scale_);
+        ImGui::BeginGroup();
+        const auto legend = [&](ImU32 colour, bool filled, const std::string& text) {
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            const float s = 10 * scale_, y = p.y + (line - s) / 2;
+            if (filled) dl->AddRectFilled({p.x, y}, {p.x + s, y + s}, colour, 2 * scale_);
+            else dl->AddRect({p.x, y}, {p.x + s, y + s}, colour, 2 * scale_);
+            ImGui::Dummy({s, line});
+            ImGui::SameLine();
+            ImGui::TextUnformatted(text.c_str());
+        };
+        legend(kText, true, "Clips " + gigabytes(storage_.clips.total));
+        ImGui::TextDisabled("%s of it starred", gigabytes(storage_.clips.starred).c_str());
+        const double other = double(storage_.total - storage_.free) - clips;
+        legend(kTaupe, true, "Other files " + gigabytes(int64_t(std::max(other, 0.0))));
+        legend(kMauve, false, "Free " + gigabytes(storage_.free));
+        ImGui::EndGroup();
+        ImGui::Spacing();
+        label("Storage limit");
+        if (const auto v = number("##limit", cfg_.storageLimitGB, {0, 10, 25, 50, 100, 250, 500}, "%g GB", "Off (never delete)"))
+            later_ = [this, gb = *v] { setLimit(gb); };
+        hint(cfg_.storageLimitGB > 0 ? "Oldest unstarred clips are deleted" : "With a limit, the oldest unstarred clips are deleted");
+        ImGui::EndChild();
+    }
+
+    void drawIgnoredCard(float width) {
+        card("Ignored apps", width);
+        std::wstring stop;
+        bool any = false;
+        const float button = ImGui::CalcTextSize("Stop ignoring").x + ImGui::GetStyle().FramePadding.x * 2;
+        const float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - button;
+        for (const auto& a : cfg_.apps) {
+            if (!a.ignore) continue;
+            any = true;
+            ImGui::PushID(utf8(a.exe).c_str());
+            ImGui::AlignTextToFramePadding();
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            const float end = p.x + right - ImGui::GetCursorPosX() - ImGui::GetStyle().ItemSpacing.x;
+            ImGui::PushClipRect(p, {end, p.y + ImGui::GetFrameHeight()}, true);
+            ImGui::TextUnformatted(utf8(fs::path(a.exe).filename()).c_str());
+            ImGui::PopClipRect();
+            ImGui::SetItemTooltip("%s", utf8(a.exe).c_str());
+            ImGui::SameLine(right);
+            if (ImGui::Button("Stop ignoring")) stop = a.exe;
+            ImGui::PopID();
+        }
+        if (!any) ImGui::TextDisabled("None");
+        hint("These are never recorded. To add one, right-click the tray icon while it is being recorded.");
+        ImGui::EndChild();
+        if (!stop.empty()) change([&](Config& c) { c.removeRule(stop); });
+    }
+
     HWND wnd_ = nullptr;
     com_ptr<ID3D11Device> dev_;
     com_ptr<ID3D11DeviceContext> ctx_;
@@ -1111,6 +1609,23 @@ private:
     float scale_ = 1;
     int busy_ = kSettle;  // frames still to draw
     bool inFrame_ = false, occluded_ = false;
+
+    ConfigFile file_;
+    Config cfg_;
+    std::string configProblem_, settingsProblem_;  // the first: config.json is broken
+    double configCheckAt_ = 0;
+    std::function<void()> later_;  // for dialogs, which can't open in the middle of a frame
+    struct {
+        ClipLibrary::Usage clips;
+        int64_t free = 0, total = 0;
+        std::string folder;  // where new clips go
+    } storage_;
+    std::vector<std::wstring> mics_;
+    int seconds_ = 0;       // the buffer slider while it is held
+    bool sliding_ = false;
+    double other_ = 0;      // the box in the open list of numbers
+    bool listening_ = false, swallow_ = false;  // for a new hotkey
+    std::string hotkeyNote_;
 
     ClipLibrary library_;
     HANDLE watch_ = INVALID_HANDLE_VALUE;
@@ -1145,36 +1660,6 @@ private:
     fs::path exportTo_, exported_;
 };
 
-struct Settings {
-    fs::path folder;
-    int64_t limitBytes;
-    bool av1;
-};
-
-// Where the recorder puts its clips, by the same rule.
-static Settings settings() {
-    wchar_t buf[MAX_PATH * 4];
-    buf[std::min(GetModuleFileNameW(nullptr, buf, DWORD(std::size(buf))), DWORD(std::size(buf) - 1))] = 0;
-    const fs::path dir = fs::path(buf).parent_path();
-    std::error_code ec;
-    Config cfg;
-    if (fs::exists(dir / L"config.json", ec)) {
-        try {
-            cfg = Config::parse(readFile(dir / L"config.json"));
-        } catch (const std::exception&) {
-            // The tray already reports a broken config.json.
-        }
-        if (!cfg.clipFolder.empty()) {
-            const fs::path p = (dir / cfg.clipFolder).lexically_normal();
-            if (fs::is_directory(p, ec)) return {p, std::llround(cfg.exportLimitMB * 1e6), cfg.exportCodec == L"av1"};
-        }
-    }
-    const int64_t limit = std::llround(cfg.exportLimitMB * 1e6);
-    const fs::path videos = ClipLibrary::defaultFolder();
-    fs::create_directories(videos);
-    return {videos, limit, cfg.exportCodec == L"av1"};
-}
-
 int runBrowser(HINSTANCE inst, int show, const wchar_t* folder) {
     const winrt::handle once(CreateMutexW(nullptr, TRUE, L"Local\\ClipperBrowserRunning"));
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -1188,9 +1673,17 @@ int runBrowser(HINSTANCE inst, int show, const wchar_t* folder) {
     std::wstring error;
     try {
         winrt::init_apartment(winrt::apartment_type::single_threaded);
-        Settings s = settings();
-        if (*folder) s.folder = fs::absolute(folder);
-        Browser b(inst, show, s.folder, s.limitBytes, s.av1);
+        wchar_t exe[MAX_PATH * 4];
+        exe[std::min(GetModuleFileNameW(nullptr, exe, DWORD(std::size(exe))), DWORD(std::size(exe) - 1))] = 0;
+        ConfigFile file(fs::path(exe).parent_path() / L"config.json");
+        Config cfg;
+        std::string problem;
+        try {
+            cfg = file.load();
+        } catch (const std::exception& e) {
+            problem = e.what();
+        }
+        Browser b(inst, show, *folder ? fs::absolute(folder) : fs::path(), std::move(file), std::move(cfg), std::move(problem));
         b.run();
         return 0;
     } catch (const winrt::hresult_error& e) {

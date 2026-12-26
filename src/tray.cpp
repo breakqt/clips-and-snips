@@ -136,6 +136,7 @@ public:
         wchar_t buf[MAX_PATH * 4];
         buf[std::min(GetModuleFileNameW(nullptr, buf, DWORD(std::size(buf))), DWORD(std::size(buf) - 1))] = 0;
         dir_ = fs::path(buf).parent_path();
+        config_.emplace(dir_ / L"config.json");
         openLog();
         taskbarCreated_ = RegisterWindowMessageW(L"TaskbarCreated");
         idle_ = dotIcon(RGB(130, 130, 130));
@@ -244,28 +245,14 @@ private:
 
     // ---- settings
 
-    fs::path configPath() const { return dir_ / L"config.json"; }
-
-    fs::file_time_type configTime() const {
-        std::error_code ec;
-        const auto t = fs::last_write_time(configPath(), ec);
-        return ec ? fs::file_time_type::min() : t;
-    }
-
     void loadConfig(bool first) {
-        configTime_ = configTime();
         Config next;
-        configBroken_ = false;
         try {
-            if (fs::exists(configPath())) next = Config::parse(readFile(configPath()));
-            else writeFile(configPath(), next.json());
+            next = config_->load();
         } catch (const std::exception& e) {
-            configBroken_ = true;
             notify(L"config.json: " + wide(e.what()) + (first ? L". Using the defaults." : L". Keeping the previous settings."));
             if (!first) return;
-            next = Config();
         }
-        configTime_ = configTime();
         apply(std::move(next), first);
     }
 
@@ -286,6 +273,7 @@ private:
         }
         if (first) return;
         log("settings changed");
+        if (old.storageLimitGB != cfg_.storageLimitGB) toldOver_ = false;
         resolved_.clear();
         if (active_) {
             if (const auto g = active_->manual ? manualName(active_->path) : detector_.resolve(active_->path, cfg_)) {
@@ -298,22 +286,15 @@ private:
         updateIcon();
     }
 
-    // Applies a change made in the menu. A broken config.json is never overwritten.
+    // Applies a change made in the menu, and any the window made since the last look.
     bool change(const std::function<void(Config&)>& edit) {
-        if (configTime() != configTime_) loadConfig(false);
-        if (configBroken_) {
-            notify(L"Not saved: fix or delete config.json first.");
-            return false;
-        }
-        Config next = cfg_;
-        edit(next);
+        Config next;
         try {
-            writeFile(configPath(), next.json());
+            next = config_->update(edit);
         } catch (const std::exception& e) {
             notify(L"Settings not saved: " + wide(e.what()));
             return false;
         }
-        configTime_ = configTime();
         apply(std::move(next), false);
         return true;
     }
@@ -333,7 +314,7 @@ private:
         if (!registered)
             notify(L"Another program already uses " + cfg_.hotkey +
                    (raw ? L". Clips and Snips still saves clips with it, but the other program may react too."
-                        : L". Choose another hotkey in config.json."));
+                        : L". Choose another hotkey in Settings."));
     }
 
     void onRawInput(HRAWINPUT input) {
@@ -660,7 +641,6 @@ private:
                     return;
             }
         }
-        toldOver_ = false;
         change([&](Config& c) { c.storageLimitGB = gb; });
     }
 
@@ -789,7 +769,7 @@ private:
         sub(menu, limits, L"Storage limit");
         add(menu, L"Save sound", [this] { change([](Config& c) { c.saveSound = !c.saveSound; }); }, cfg_.saveSound);
         add(menu, L"Edit config.json", [this] {
-            ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + configPath().native() + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+            ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + config_->path().native() + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
         });
         line(menu);
         add(menu, L"Exit", [this] { PostQuitMessage(0); });
@@ -812,7 +792,7 @@ private:
         }
         switch (m) {
         case WM_TIMER:
-            if (configTime() != configTime_) loadConfig(false);
+            if (config_->changed()) loadConfig(false);
             if (resumeRecording()) lookForGame();
             return 0;
         case WM_POWERBROADCAST:
@@ -849,7 +829,7 @@ private:
             notify(wide(*std::unique_ptr<std::string>(reinterpret_cast<std::string*>(l))));
             return 0;
         case WM_FALLBACK:
-            notify(L"The clip folder in config.json isn't available. Clips go to your Videos folder until it is.");
+            notify(L"The chosen clip folder isn't available. Clips go to your Videos folder until it is.");
             return 0;
         case WM_ENDSESSION:
             if (w) shutdown();
@@ -893,8 +873,7 @@ private:
     LONG pressedAt_ = 0;
 
     Config cfg_;
-    fs::file_time_type configTime_{};
-    bool configBroken_ = false;
+    std::optional<ConfigFile> config_;
 
     GameDetector detector_;
     double scanned_ = 0;

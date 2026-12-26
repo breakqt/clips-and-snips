@@ -144,3 +144,61 @@ bool Config::recordsLike(const Config& o) const {
     return bufferSeconds == o.bufferSeconds && fps == o.fps && bitrateMbps == o.bitrateMbps && encoder == o.encoder &&
            recordCodec == o.recordCodec && capture == o.capture && audio == o.audio && microphone == o.microphone;
 }
+
+namespace {
+class ConfigLock {
+public:
+    ConfigLock() : h_(CreateMutexW(nullptr, FALSE, L"Local\\ClipperConfig")) {
+        const DWORD r = h_ ? WaitForSingleObject(h_.get(), 5000) : WAIT_FAILED;
+        if (r != WAIT_OBJECT_0 && r != WAIT_ABANDONED) throw std::runtime_error("config.json is busy");
+    }
+    ~ConfigLock() { ReleaseMutex(h_.get()); }
+    ConfigLock(const ConfigLock&) = delete;
+    ConfigLock& operator=(const ConfigLock&) = delete;
+
+private:
+    winrt::handle h_;
+};
+}  // namespace
+
+std::filesystem::file_time_type ConfigFile::time() const {
+    std::error_code ec;
+    const auto t = std::filesystem::last_write_time(path_, ec);
+    return ec ? std::filesystem::file_time_type::min() : t;
+}
+
+Config ConfigFile::load() {
+    const ConfigLock lock;
+    seen_ = time();  // before reading, so an edit made meanwhile is still noticed
+    if (std::filesystem::exists(path_)) return Config::parse(readFile(path_));
+    const Config fresh;
+    writeFile(path_, fresh.json());
+    seen_ = time();
+    return fresh;
+}
+
+Config ConfigFile::update(const std::function<void(Config&)>& edit) {
+    const ConfigLock lock;
+    const auto before = time();
+    Config c;
+    const bool exists = std::filesystem::exists(path_);
+    if (exists) {
+        const std::string text = readFile(path_);
+        try {
+            c = Config::parse(text);
+        } catch (const std::exception& e) {
+            throw std::runtime_error(std::string("fix or delete config.json first: ") + e.what());
+        }
+    }
+    const std::string old = c.json();
+    edit(c);
+    const std::string text = c.json();
+    c = Config::parse(text);
+    if (exists && text == old) {
+        seen_ = before;
+        return c;
+    }
+    writeFile(path_, text);
+    seen_ = time();
+    return c;
+}

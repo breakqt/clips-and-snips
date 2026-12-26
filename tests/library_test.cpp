@@ -43,6 +43,41 @@ static void config() {
     }
 }
 
+// The tray and the window each hold their own copy of the settings.
+static void configFile(const fs::path& tmp) {
+    fs::create_directories(tmp);
+    ConfigFile tray(tmp / L"config.json"), window(tmp / L"config.json");
+    CHECK(tray.load().hotkey == L"Alt+F10" && fs::exists(tray.path()) && !tray.changed());
+    CHECK(window.changed());
+    window.load();
+    CHECK(!window.changed());
+
+    const auto quiet = [](Config& c) { c.saveSound = false; };
+    tray.update([](Config& c) { c.setRule({L"C:\\a.exe", L"", true}); });
+    CHECK(window.changed());
+    Config c = window.update([](Config& n) { n.bufferSeconds = 90; n.audio = L"game"; });
+    CHECK(c.apps.size() == 1 && c.bufferSeconds == 90 && !window.changed() && tray.changed());
+    c = tray.update(quiet);
+    CHECK(c.bufferSeconds == 90 && c.audio == L"game" && !c.saveSound && c.apps.size() == 1 && !tray.changed());
+    CHECK(window.load().json() == c.json());
+
+    // Nothing to change: a file laid out by hand stays as it is.
+    const std::string byHand = "{\"saveSound\": false}";
+    writeFile(tray.path(), byHand);
+    tray.update(quiet);
+    CHECK(readFile(tray.path()) == byHand && !tray.changed());
+
+    // Neither a value that isn't allowed nor a broken file is written over.
+    const auto refused = [&](const std::string& text, const std::function<void(Config&)>& edit) {
+        writeFile(tray.path(), text);
+        bool threw = false;
+        try { window.update(edit); } catch (const std::exception&) { threw = true; }
+        return threw && readFile(tray.path()) == text;
+    };
+    CHECK(refused(byHand, [](Config& n) { n.bufferSeconds = 4; }));
+    CHECK(refused("{ damaged", quiet));
+}
+
 static void detection(const fs::path& tmp) {
     const fs::path steam = tmp / L"Steam", lib = tmp / L"Library";
     fs::create_directories(steam / L"steamapps");
@@ -193,6 +228,7 @@ int wmain(int argc, wchar_t** argv) {
     const fs::path tmp = fs::canonical(fs::temp_directory_path()) / (L"clipper-test-" + std::to_wstring(GetCurrentProcessId()));
     try {
         config();
+        configFile(tmp / L"config");
         detection(tmp / L"detect");
         library(tmp / L"clips");
         defaultFolder(tmp / L"videos");

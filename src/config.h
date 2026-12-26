@@ -1,5 +1,6 @@
 #pragma once
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -39,4 +40,24 @@ struct Config {
     int64_t storageLimitBytes() const { return int64_t(storageLimitGB * 1024 * 1024 * 1024); }
     // True if going from one to the other needs a new recording session.
     bool recordsLike(const Config& o) const;
+};
+
+// The file itself. The tray and the window both change it, so every change starts
+// from what is on disk, under a lock shared by the two.
+class ConfigFile {
+public:
+    explicit ConfigFile(std::filesystem::path path) : path_(std::move(path)) {}
+    const std::filesystem::path& path() const { return path_; }
+
+    bool changed() const { return time() != seen_; }  // since the last load or update, by anyone
+    Config load();  // writes the defaults if there is no file. Throws if it is broken.
+    // Changes only what `edit` touches and returns the result. Throws, leaving the file
+    // alone, if it is broken or the new value isn't allowed.
+    Config update(const std::function<void(Config&)>& edit);
+
+private:
+    std::filesystem::file_time_type time() const;
+
+    std::filesystem::path path_;
+    std::filesystem::file_time_type seen_ = std::filesystem::file_time_type::min();
 };

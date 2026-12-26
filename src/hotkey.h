@@ -6,6 +6,8 @@ struct Hotkey {
     UINT mods = 0, vk = 0;
     // "Alt+F10", "Ctrl+Shift+S". Throws with a readable reason if unusable.
     static Hotkey parse(const std::wstring& text);
+    // The same the other way round. Empty if parse has no name for the key.
+    std::wstring text() const;
 };
 
 // Finds presses of a hotkey in raw keyboard input. Like RegisterHotKey, it wants

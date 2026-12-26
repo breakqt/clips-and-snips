@@ -2,12 +2,13 @@
 #include <algorithm>
 #include <stdexcept>
 
+static const struct { const wchar_t* name; UINT vk; } kNames[] = {
+    {L"Insert", VK_INSERT}, {L"Delete", VK_DELETE}, {L"Home", VK_HOME}, {L"End", VK_END},
+    {L"PageUp", VK_PRIOR}, {L"PageDown", VK_NEXT}, {L"Pause", VK_PAUSE},
+    {L"PrintScreen", VK_SNAPSHOT}, {L"ScrollLock", VK_SCROLL}, {L"Space", VK_SPACE},
+};
+
 Hotkey Hotkey::parse(const std::wstring& text) {
-    static const struct { const wchar_t* name; UINT vk; } kNames[] = {
-        {L"INSERT", VK_INSERT}, {L"DELETE", VK_DELETE}, {L"HOME", VK_HOME}, {L"END", VK_END},
-        {L"PAGEUP", VK_PRIOR}, {L"PAGEDOWN", VK_NEXT}, {L"PAUSE", VK_PAUSE},
-        {L"PRINTSCREEN", VK_SNAPSHOT}, {L"SCROLLLOCK", VK_SCROLL}, {L"SPACE", VK_SPACE},
-    };
     Hotkey h;
     bool typing = false;  // a key people type with
     for (size_t at = 0; at <= text.size();) {
@@ -36,7 +37,7 @@ Hotkey Hotkey::parse(const std::wstring& text) {
             typing = true;
         } else {
             for (const auto& k : kNames)
-                if (part == k.name) vk = k.vk;
+                if (!_wcsicmp(part.c_str(), k.name)) vk = k.vk;
             typing = vk == VK_SPACE;
         }
         if (!vk) throw std::runtime_error("hotkey: unknown key; use e.g. Alt+F10, Ctrl+Shift+S or Pause");
@@ -47,4 +48,16 @@ Hotkey Hotkey::parse(const std::wstring& text) {
     if (typing && !(h.mods & (MOD_CONTROL | MOD_ALT | MOD_WIN)))
         throw std::runtime_error("hotkey: add Ctrl, Alt or Win, or that key stops working everywhere else");
     return h;
+}
+
+std::wstring Hotkey::text() const {
+    std::wstring key;
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) key = wchar_t(vk);
+    else if (vk >= VK_F1 && vk <= VK_F24) key = L"F" + std::to_wstring(vk - VK_F1 + 1);
+    else if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) key = L"Num" + std::to_wstring(vk - VK_NUMPAD0);
+    for (const auto& k : kNames)
+        if (vk == k.vk) key = k.name;
+    if (key.empty()) return key;
+    return std::wstring(mods & MOD_CONTROL ? L"Ctrl+" : L"") + (mods & MOD_ALT ? L"Alt+" : L"") +
+           (mods & MOD_SHIFT ? L"Shift+" : L"") + (mods & MOD_WIN ? L"Win+" : L"") + key;
 }

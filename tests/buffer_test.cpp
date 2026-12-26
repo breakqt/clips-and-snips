@@ -174,6 +174,9 @@ static void hotkeys() {
     CHECK(Hotkey::parse(L"alt + f10").vk == VK_F10);
     CHECK(Hotkey::parse(L"Ctrl+Shift+S").mods == (MOD_CONTROL | MOD_SHIFT));
     CHECK(Hotkey::parse(L"Pause").vk == VK_PAUSE);
+    for (const wchar_t* same : {L"Alt+F10", L"Ctrl+Shift+S", L"Pause", L"Ctrl+Alt+Shift+Win+Num7", L"Ctrl+PageUp", L"F24", L"Alt+0", L"Ctrl+Space"})
+        CHECK(Hotkey::parse(same).text() == same);
+    CHECK((Hotkey{MOD_ALT, VK_LEFT}.text().empty()));
     HotkeyWatch watch;
     CHECK(!watch.pressed(VK_F10, true, MOD_ALT));  // not set yet
     watch.set(Hotkey::parse(L"Alt+F10"));
