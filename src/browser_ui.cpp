@@ -27,7 +27,32 @@ static constexpr wchar_t kClass[] = L"ClipperBrowser";
 static constexpr UINT WM_WAKE = WM_APP + 1;
 // ImGui takes a few frames per event: a quick click is a move, a press and a release.
 static constexpr int kSettle = 8;
-static constexpr ImU32 kAccent = IM_COL32(230, 70, 70, 255), kStar = IM_COL32(255, 200, 60, 255);
+
+// The theme; PLAN.md has the contrast of each pair. Brown is for fills only, never text.
+static constexpr ImU32 kWindow = IM_COL32(0x25, 0x21, 0x2c, 255), kPanel = IM_COL32(0x33, 0x2e, 0x3c, 255),
+                       kPanelHover = IM_COL32(0x43, 0x3d, 0x50, 255), kPanelActive = IM_COL32(0x52, 0x4a, 0x60, 255),
+                       kText = IM_COL32(0xd8, 0xd4, 0xf2, 255), kMauve = IM_COL32(0xc4, 0xb2, 0xbc, 255),
+                       kTaupe = IM_COL32(0xa2, 0x95, 0x87, 255), kBrown = IM_COL32(0x84, 0x6c, 0x5b, 255),
+                       // Darker, as white text on a lighter brown would be hard to read.
+                       kBrownHover = IM_COL32(0x77, 0x5f, 0x50, 255), kBrownActive = IM_COL32(0x6a, 0x54, 0x47, 255);
+static constexpr ImU32 kProblem = IM_COL32(240, 138, 138, 255), kStar = IM_COL32(255, 200, 60, 255);
+
+static ImU32 faded(ImU32 colour, int alpha) {
+    return (colour & ~IM_COL32_A_MASK) | (ImU32(alpha) << IM_COL32_A_SHIFT);
+}
+
+// A selected or primary button: brown with white text.
+static bool brownButton(const char* label, ImVec2 size = {0, 0}) {
+    ImGui::PushStyleColor(ImGuiCol_Button, kBrown);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kBrownHover);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, kBrownActive);
+    ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32_WHITE);
+    const bool pressed = ImGui::Button(label, size);
+    ImGui::PopStyleColor(4);
+    return pressed;
+}
+
+enum class Tab { Library, Editor, Settings };
 
 // A .mp4 in the clip folder. Only indexed ones can have a star: nothing else
 // is ever deleted, so there is nothing to protect.
@@ -363,20 +388,21 @@ private:
         s.ItemSpacing = {10, 8};
         s.FrameRounding = s.ChildRounding = s.GrabRounding = s.PopupRounding = 5;
         s.WindowBorderSize = 0;
+        s.FrameBorderSize = 1;
         s.ScaleAllSizes(scale_);
         s.FontScaleDpi = scale_;
-        const auto set = [&](ImGuiCol i, int r, int g, int b) { s.Colors[i] = ImColor(r, g, b); };
-        set(ImGuiCol_WindowBg, 20, 21, 24);
-        set(ImGuiCol_FrameBg, 38, 40, 46);
-        set(ImGuiCol_FrameBgHovered, 50, 53, 61);
-        set(ImGuiCol_FrameBgActive, 58, 61, 70);
-        set(ImGuiCol_Button, 46, 49, 56);
-        set(ImGuiCol_ButtonHovered, 62, 66, 76);
-        set(ImGuiCol_ButtonActive, 74, 79, 91);
-        set(ImGuiCol_Header, 46, 49, 56);
-        set(ImGuiCol_HeaderHovered, 62, 66, 76);
-        set(ImGuiCol_HeaderActive, 74, 79, 91);
-        s.Colors[ImGuiCol_CheckMark] = s.Colors[ImGuiCol_PlotHistogram] = ImColor(kAccent);
+        const auto set = [&](std::initializer_list<ImGuiCol> which, ImU32 colour) {
+            for (const ImGuiCol i : which) s.Colors[i] = ImColor(colour);
+        };
+        set({ImGuiCol_WindowBg}, kWindow);
+        set({ImGuiCol_PopupBg, ImGuiCol_FrameBg, ImGuiCol_CheckboxSelectedBg, ImGuiCol_Button}, kPanel);
+        set({ImGuiCol_FrameBgHovered, ImGuiCol_ButtonHovered, ImGuiCol_HeaderHovered}, kPanelHover);
+        set({ImGuiCol_FrameBgActive, ImGuiCol_ButtonActive, ImGuiCol_HeaderActive}, kPanelActive);
+        set({ImGuiCol_Text, ImGuiCol_CheckMark, ImGuiCol_SliderGrabActive, ImGuiCol_NavCursor}, kText);
+        set({ImGuiCol_TextDisabled, ImGuiCol_Border, ImGuiCol_ScrollbarGrabActive}, kMauve);
+        set({ImGuiCol_SliderGrab, ImGuiCol_ScrollbarGrab, ImGuiCol_ScrollbarGrabHovered}, kTaupe);
+        set({ImGuiCol_Header, ImGuiCol_PlotHistogram}, kBrown);
+        set({ImGuiCol_ScrollbarBg}, IM_COL32_BLACK_TRANS);
         ImGui::GetStyle() = s;
     }
 
@@ -495,6 +521,7 @@ private:
         exported_.clear();
         note_.clear();
         selected_ = file;
+        tab_ = Tab::Editor;
         try {
             player_ = std::make_unique<Player>(dev_.get(), library_.root() / file, [h = wnd_] { PostMessageW(h, WM_WAKE, 0, 0); });
             player_->setVolume(volume_);
@@ -510,6 +537,13 @@ private:
         picture_->clear();
         selected_.clear();
         dragging_ = 0;
+        tab_ = Tab::Library;
+    }
+
+    // The clip and its trim stay as they are for the way back.
+    void show(Tab tab) {
+        if (tab != Tab::Editor && player_) player_->pause();
+        tab_ = tab;
     }
 
     // ---- actions
@@ -547,7 +581,7 @@ private:
 
     void keys() {
         const auto& io = ImGui::GetIO();
-        if (io.WantTextInput || io.KeyCtrl || io.KeyAlt || !player_) return;
+        if (io.WantTextInput || io.KeyCtrl || io.KeyAlt || !player_ || tab_ != Tab::Editor) return;
         const auto hit = [](ImGuiKey k, bool repeat = false) { return ImGui::IsKeyPressed(k, repeat); };
         const auto [from, to] = player_->shownFrame();
         if (hit(ImGuiKey_Space)) playPause();
@@ -672,18 +706,53 @@ private:
         ImGui::SetNextWindowSize(vp->Size);
         ImGui::Begin("main", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                                           ImGuiWindowFlags_NoBringToFrontOnFocus);
-        const bool editing = !selected_.empty();
-        const float side = std::max(250 * scale_, ImGui::GetContentRegionAvail().x * 0.24f);
-        ImGui::BeginChild("clips", {editing ? side : 0, 0});
-        drawClips();
-        ImGui::EndChild();
-        if (editing && !selected_.empty()) {
+        drawTabs(vp);
+        if (tab_ == Tab::Library) {
+            ImGui::BeginChild("library");
+            drawClips();
+            ImGui::EndChild();
+        } else if (tab_ == Tab::Editor) {
+            ImGui::BeginChild("clips", {std::max(250 * scale_, ImGui::GetContentRegionAvail().x * 0.24f), 0});
+            drawClips();
+            ImGui::EndChild();
             ImGui::SameLine();
             ImGui::BeginChild("editor", {0, 0}, 0, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
             drawEditor();
             ImGui::EndChild();
+        } else {
+            ImGui::TextUnformatted("Settings aren't in this window yet.");
+            ImGui::TextDisabled("Until they are, right-click the tray icon to change them.");
         }
         ImGui::End();
+    }
+
+    void drawTabs(const ImGuiViewport* vp) {
+        const float pad = 8 * scale_, height = ImGui::GetFrameHeight() + pad * 2;
+        ImGui::GetWindowDrawList()->AddRectFilled(vp->Pos, {vp->Pos.x + vp->Size.x, vp->Pos.y + height}, kPanel);
+        ImGui::SetCursorPosY(pad);
+        const ImVec2 size{100 * scale_, 0};
+        const auto tab = [&](const char* name, Tab t) {
+            if (tab_ == t) brownButton(name, size);
+            else if (ImGui::Button(name, size)) show(t);
+        };
+        tab("Library", Tab::Library);
+        ImGui::SameLine();
+        tab("Editor", Tab::Editor);
+        ImGui::SameLine();
+        tab("Settings", Tab::Settings);
+        ImGui::SetCursorPosY(height + pad);
+    }
+
+    // Selected rows are brown, so their text is white.
+    static bool gameRow(const char* name, bool selected) {
+        if (selected) ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32_WHITE);
+        ImGui::PushID(name);
+        const bool picked = ImGui::Selectable("##g", selected);
+        ImGui::SameLine(0, 0);
+        ImGui::TextUnformatted(name);
+        ImGui::PopID();
+        if (selected) ImGui::PopStyleColor();
+        return picked;
     }
 
     static void star(ImDrawList* dl, ImVec2 c, float r, ImU32 color, bool filled) {
@@ -697,23 +766,21 @@ private:
     }
 
     void drawClips() {
-        ImGui::SetNextItemWidth(selected_.empty() ? 260 * scale_ : ImGui::GetContentRegionAvail().x);
+        const bool full = tab_ == Tab::Library;
+        ImGui::SetNextItemWidth(full ? 260 * scale_ : ImGui::GetContentRegionAvail().x);
         if (ImGui::BeginCombo("##game", group_.empty() ? "All games" : group_.c_str())) {
-            if (ImGui::Selectable("All games", group_.empty())) group_.clear();
-            for (const auto& g : groups_) {
-                ImGui::PushID(g.c_str());
-                if (ImGui::Selectable("##g", g == group_)) group_ = g;
-                ImGui::SameLine(0, 0);
-                ImGui::TextUnformatted(g.c_str());
-                ImGui::PopID();
-            }
+            if (gameRow("All games", group_.empty())) group_.clear();
+            ImGui::PushID("games");  // one could be called "All games"
+            for (const auto& g : groups_)
+                if (gameRow(g.c_str(), g == group_)) group_ = g;
+            ImGui::PopID();
             ImGui::EndCombo();
         }
-        if (selected_.empty()) ImGui::SameLine();
+        if (full) ImGui::SameLine();
         ImGui::Checkbox("Starred only", &starredOnly_);
-        if (selected_.empty() && !problem_.empty()) {
+        if (full && !problem_.empty()) {
             ImGui::SameLine();
-            ImGui::TextColored(ImColor(kAccent), "%s", problem_.c_str());
+            ImGui::TextColored(ImColor(kProblem), "%s", problem_.c_str());
         }
 
         std::vector<const Item*> list;
@@ -764,7 +831,8 @@ private:
         ImGui::EndChild();
         thumbs_->want(std::move(want));
         if (!starred.empty()) toggleStar(starred);
-        else if (!opened.empty() && opened != selected_) open(opened);
+        else if (!opened.empty() && opened == selected_) show(Tab::Editor);
+        else if (!opened.empty()) open(opened);
     }
 
     void drawCell(const Item& i, ImVec2 at, float w, float h, float line, bool hover,
@@ -773,7 +841,7 @@ private:
         const float round = 5 * scale_;
         const ImVec2 end{at.x + w, at.y + h};
         const Thumbnail* t = thumbs_->find(i.key);
-        dl->AddRectFilled(at, end, IM_COL32(12, 12, 14, 255), round);
+        dl->AddRectFilled(at, end, kPanel, round);
         if (t && t->image) {
             dl->AddImageRounded(ImTextureRef(ImTextureID(t->image.get())), at, end, {0, 0}, {1, 1}, IM_COL32_WHITE, round);
             const std::string len = clock(t->seconds, false);
@@ -783,21 +851,21 @@ private:
                               IM_COL32(0, 0, 0, 180), 3 * scale_);
             dl->AddText(p, IM_COL32_WHITE, len.c_str());
         } else if (t) {
-            dl->AddText({at.x + 10 * scale_, at.y + 10 * scale_}, IM_COL32(160, 160, 160, 255), "Can't be read");
+            dl->AddText({at.x + 10 * scale_, at.y + 10 * scale_}, kMauve, "Can't be read");
         } else {
             want.emplace_back(i.key, library_.root() / i.file);
         }
         if (i.file == selected_ || hover)
-            dl->AddRect(at, end, i.file == selected_ ? kAccent : IM_COL32(255, 255, 255, 110), round, 2 * scale_);
+            dl->AddRect(at, end, i.file == selected_ ? kText : faded(kMauve, 150), round, 2 * scale_);
         dl->PushClipRect(at, {end.x, end.y + line * 2 + 8 * scale_}, true);
-        dl->AddText({at.x + 2 * scale_, end.y + 4 * scale_}, IM_COL32(235, 235, 235, 255), i.name.c_str());
-        dl->AddText({at.x + 2 * scale_, end.y + 4 * scale_ + line}, IM_COL32(150, 152, 160, 255), (i.group + "  \xC2\xB7  " + i.info).c_str());
+        dl->AddText({at.x + 2 * scale_, end.y + 4 * scale_}, kText, i.name.c_str());
+        dl->AddText({at.x + 2 * scale_, end.y + 4 * scale_ + line}, kMauve, (i.group + "  \xC2\xB7  " + i.info).c_str());
         dl->PopClipRect();
     }
 
     void drawMeter(ImVec2 a, ImVec2 b, float level, bool dim) {
         ImDrawList* dl = ImGui::GetWindowDrawList();
-        dl->AddRectFilled(a, b, IM_COL32(48, 50, 56, 255));
+        dl->AddRectFilled(a, b, kPanel);
         const auto y = [&](float db) { return a.y + (b.y - a.y) * db / Player::kQuiet; };
         const int alpha = dim ? 90 : 255;
         const auto part = [&](float from, float to, ImU32 colour) {
@@ -849,6 +917,12 @@ private:
     }
 
     void drawEditor() {
+        if (selected_.empty()) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled("Pick a clip on the left to edit it.");
+            if (!problem_.empty()) ImGui::TextColored(ImColor(kProblem), "%s", problem_.c_str());
+            return;
+        }
         const auto item = std::find_if(items_.begin(), items_.end(), [&](const Item& i) { return i.file == selected_; });
         const float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
         const float closeWidth = ImGui::CalcTextSize("Close").x + ImGui::GetStyle().FramePadding.x * 2;
@@ -863,7 +937,7 @@ private:
         ImGui::SameLine(right - closeWidth);
         if (ImGui::Button("Close")) return close();
         if (!player_) {
-            ImGui::TextColored(ImColor(kAccent), "%s", problem_.c_str());
+            ImGui::TextColored(ImColor(kProblem), "%s", problem_.c_str());
             return;
         }
 
@@ -885,7 +959,7 @@ private:
             dl->AddImage(ImTextureRef(ImTextureID(picture_->image())), p, {p.x + z.x, p.y + z.y});
         }
         if (const std::string e = player_->error(); !e.empty())
-            dl->AddText({at.x + 12 * scale_, at.y + 12 * scale_}, kAccent, ("Preview problem: " + e).c_str());
+            dl->AddText({at.x + 12 * scale_, at.y + 12 * scale_}, kProblem, ("Preview problem: " + e).c_str());
 
         if (sound) {
             ImGui::SameLine();
@@ -937,13 +1011,9 @@ private:
         ImGui::SetCursorPosY(std::max(ImGui::GetCursorPosY(), afterForecast));
 
         ImGui::BeginDisabled(exporting_);
-        ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(176, 44, 44, 255));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(204, 56, 56, 255));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, IM_COL32(222, 70, 70, 255));
-        if (ImGui::Button("Export lossless")) startExport(false);
+        if (brownButton("Export lossless")) startExport(false);
         ImGui::SameLine();
-        if (ImGui::Button(("Export under " + limitText()).c_str())) startExport(true);
-        ImGui::PopStyleColor(3);
+        if (brownButton(("Export under " + limitText()).c_str())) startExport(true);
         ImGui::SameLine();
         ImGui::Checkbox("AV1", &av1_);
         ImGui::SetItemTooltip("Small export only. Sharper at the same size,\n"
@@ -959,13 +1029,15 @@ private:
 
         if (exporting_) {
             const float cancelWidth = ImGui::CalcTextSize("Cancel").x + ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetStyle().ItemSpacing.x;
+            ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32_WHITE);  // it runs over the brown
             ImGui::ProgressBar(progress_, {smallExport_ ? -cancelWidth : -1, 0});
+            ImGui::PopStyleColor();
             if (smallExport_) {
                 ImGui::SameLine();
                 if (ImGui::Button("Cancel")) cancel_ = true;
             }
         } else if (!problem_.empty()) {
-            ImGui::TextColored(ImColor(kAccent), "%s", problem_.c_str());
+            ImGui::TextColored(ImColor(kProblem), "%s", problem_.c_str());
         } else if (!exported_.empty()) {
             if (ImGui::Button("Copy file")) note_ = copyFile(wnd_, exported_) ? "Copied, ready to paste" : "The clipboard is in use, try again";
             ImGui::SameLine();
@@ -980,7 +1052,7 @@ private:
             ImGui::TextDisabled("%s", note_.c_str());
         }
         if (exported_.empty() || exporting_)
-            ImGui::TextDisabled("Space play   I / O trim   Left / Right 1 s   , / . one frame   S star   Esc close");
+            ImGui::TextColored(ImColor(kTaupe), "Space play   I / O trim   Left / Right 1 s   , / . one frame   S star   Esc close");
     }
 
     void drawTimeline() {
@@ -1017,15 +1089,15 @@ private:
 
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const float top = at.y + 6 * scale_, bottom = at.y + h - 2 * scale_;
-        dl->AddRectFilled({x0, top}, {x0 + span, bottom}, IM_COL32(44, 46, 53, 255), 3 * scale_);
+        dl->AddRectFilled({x0, top}, {x0 + span, bottom}, kPanel, 3 * scale_);
         // Paler: what the keyframe adds in front.
-        dl->AddRectFilled({x(snapToKeyframe(player_->keyframes(), in_)), top}, {x(in_), bottom}, IM_COL32(230, 70, 70, 50));
-        dl->AddRectFilled({x(in_), top}, {x(out_), bottom}, IM_COL32(230, 70, 70, 110));
+        dl->AddRectFilled({x(snapToKeyframe(player_->keyframes(), in_)), top}, {x(in_), bottom}, faded(kBrown, 110));
+        dl->AddRectFilled({x(in_), top}, {x(out_), bottom}, kBrown);
         if (span / float(player_->keyframes().size() + 1) > 6 * scale_)
             for (const double k : player_->keyframes())
                 dl->AddLine({x(k), bottom - 5 * scale_}, {x(k), bottom}, IM_COL32(255, 255, 255, 50));
         for (const double t : {in_, out_})
-            dl->AddRectFilled({x(t) - 3 * scale_, at.y + 3 * scale_}, {x(t) + 3 * scale_, bottom + 3 * scale_}, kAccent, 2 * scale_);
+            dl->AddRectFilled({x(t) - 3 * scale_, at.y + 3 * scale_}, {x(t) + 3 * scale_, bottom + 3 * scale_}, kMauve, 2 * scale_);
         const float px = x(player_->position());
         dl->AddRectFilled({px - 1 * scale_, at.y}, {px + 1 * scale_, at.y + h + 2 * scale_}, IM_COL32_WHITE);
     }
@@ -1049,7 +1121,8 @@ private:
     bool starredOnly_ = false;
     std::unique_ptr<Thumbnails> thumbs_;
 
-    std::wstring selected_;
+    Tab tab_ = Tab::Library;
+    std::wstring selected_;  // the clip in the editor
     std::unique_ptr<PictureView> picture_;
     std::unique_ptr<Player> player_;
     double in_ = 0, out_ = 0;

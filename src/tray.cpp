@@ -685,6 +685,15 @@ private:
         }
     }
 
+    // A process of its own: its memory goes when it closes, and it can't take the buffer down.
+    // If one is already open, the new process brings that to the front instead.
+    void openWindow() {
+        wchar_t exe[MAX_PATH * 4];
+        exe[std::min(GetModuleFileNameW(nullptr, exe, DWORD(std::size(exe))), DWORD(std::size(exe) - 1))] = 0;
+        if (INT_PTR(ShellExecuteW(nullptr, L"open", exe, L"--browse", dir_.c_str(), SW_SHOWNORMAL)) <= 32)
+            notify(L"The clip browser didn't start.");
+    }
+
     void showMenu(POINT at) {
         std::vector<std::function<void()>> actions;
         const auto add = [&](HMENU m, const std::wstring& text, std::function<void()> f, bool checked = false) {
@@ -720,13 +729,7 @@ private:
                 }
             }, last->starred);
         else add(menu, L"Star last clip", nullptr);
-        add(menu, L"Browse clips\x2026", [this] {
-            // A process of its own: its memory goes when it closes, and it can't take the buffer down.
-            wchar_t exe[MAX_PATH * 4];
-            exe[std::min(GetModuleFileNameW(nullptr, exe, DWORD(std::size(exe))), DWORD(std::size(exe) - 1))] = 0;
-            if (INT_PTR(ShellExecuteW(nullptr, L"open", exe, L"--browse", dir_.c_str(), SW_SHOWNORMAL)) <= 32)
-                notify(L"The clip browser didn't start.");
-        });
+        add(menu, L"Browse clips\x2026", [this] { openWindow(); });
         add(menu, L"Open clip folder", library_ ? std::function<void()>([this] {
             ShellExecuteW(nullptr, L"open", library_->root().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         }) : nullptr);
@@ -823,7 +826,11 @@ private:
             onRawInput(HRAWINPUT(l));
             return DefWindowProcW(h, m, w, l);  // frees the input
         case WM_TRAY:
-            if ((LOWORD(l) == WM_CONTEXTMENU || LOWORD(l) == NIN_SELECT) && !inMenu_) {
+            if (inMenu_) return 0;
+            if (LOWORD(l) == NIN_SELECT) {  // left click
+                SetForegroundWindow(wnd_);  // or the window may open behind the others
+                openWindow();
+            } else if (LOWORD(l) == WM_CONTEXTMENU) {
                 inMenu_ = true;
                 showMenu({GET_X(w), GET_Y(w)});
                 inMenu_ = false;

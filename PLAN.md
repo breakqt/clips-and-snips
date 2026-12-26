@@ -136,7 +136,8 @@ Agreed 2026-12-26, from your mockup. `config.json` stays as the storage; the win
 - [x] **P1: Rename to Clips and Snips.** Window titles, messages, tray, log, zip and `ClipsAndSnips.exe`. The hidden mutex and window class names keep the old name, so an old copy and a new one never record at once.
   *Pass:* the zip holds only the new names, and existing clips still show.
   *Built 2026-12-26:* all 7 headless tests pass, including the folder rule. `ClipsAndSnips-portable.zip` (53 MB) unpacks to a `ClipsAndSnips` folder with nothing under the old name. Not tested: the app running, so the tray, the messages and your existing clips in the library are still to be looked at. To upgrade, quit the old app first and copy `config.json` across.
-- [ ] **P2: Window shell.** The theme below, and the Library, Editor and Settings tabs. Left-clicking the tray icon opens the window; right-clicking still opens the menu.
+- [x] **P2: Window shell.** The theme below, and the Library, Editor and Settings tabs. Left-clicking the tray icon opens the window; right-clicking still opens the menu.
+  *Built 2026-12-26:* Release builds and all 7 headless tests pass, but none of them covers the window or the tray. Not tested: how it looks, the tabs, and the tray clicks. Settings is a placeholder until P3.
 - [ ] **P3: Settings that already exist.** Capture mode, buffer length, hotkey, chime, microphone, storage limit, clip folder, export size and codec, ignored apps. The tray and the window both write `config.json`, so neither may undo the other's change.
 - [ ] **P4: Live link to the recorder.** Recording status, active game, buffer memory, target window, rename / reassign and ignore. The window stays a separate process, so a crash there can't lose the buffer.
 - [ ] **P5: Short tray menu.** Status, Save clip, Star last clip, Open Clips and Snips, Exit. Only after P3 and P4 have replaced everything it drops.
