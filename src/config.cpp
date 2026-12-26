@@ -64,10 +64,12 @@ Config Config::parse(const std::string& json) {
     read(o, L"clipFolder", c.clipFolder);
     read(o, L"storageLimitGB", c.storageLimitGB, 0, 1e6);
     read(o, L"exportLimitMB", c.exportLimitMB, 1, 4000);
+    read(o, L"exportCodec", c.exportCodec);
     read(o, L"saveSound", c.saveSound);
     Hotkey::parse(c.hotkey);
     oneOf(L"capture", c.capture, {L"auto", L"wgc", L"dda"});
     oneOf(L"audio", c.audio, {L"system", L"game", L"none"});
+    oneOf(L"exportCodec", c.exportCodec, {L"h264", L"av1"});
     if (c.microphone.empty()) throw std::runtime_error("microphone needs a name, default or none");
     if (const auto apps = find(o, L"apps", JsonValueType::Array, "a list in [ ]")) {
         for (const auto& item : apps.GetArray()) {
@@ -104,6 +106,7 @@ std::string Config::json() const {
     s += "  \"clipFolder\": " + jsonText(clipFolder) + ",\n";
     s += "  \"storageLimitGB\": " + num(storageLimitGB) + ",\n";
     s += "  \"exportLimitMB\": " + num(exportLimitMB) + ",\n";
+    s += "  \"exportCodec\": " + jsonText(exportCodec) + ",\n";
     s += std::string("  \"saveSound\": ") + (saveSound ? "true" : "false") + ",\n";
     s += "  \"apps\": [";
     for (size_t i = 0; i < apps.size(); ++i) {

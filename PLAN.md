@@ -62,7 +62,9 @@ GPL is fine for personal use. If you later distribute it, the whole app must be 
 | 30 s | 4.7 Mbps | 1080p30 |
 | 60 s | 2.3 Mbps | 720p30 |
 
-It drops frame rate before resolution, because resolution is what keeps text legible. A 60 s fast-motion clip will still look soft, so the UI shows the expected result as you trim. A "crop to region" option and AV1 (sharper at this size, but less compatible) can follow if needed.
+It drops frame rate before resolution, because resolution is what keeps text legible. A 60 s fast-motion clip will still look soft, so the UI shows the expected result as you trim. A "crop to region" option can follow if needed.
+
+**AV1 option** (checkbox beside the export button, or `"exportCodec": "av1"` in `config.json`; H.264 stays the default): two-pass SVT-AV1 preset 6. On a 21 s League clip at the same size, VMAF was 93.3 against 89.9 for x264, and 90.9 with 30% fewer bits. A busy 60 s clip gets 900p30 instead of 720p30. Not tested: the checkbox on screen and playback in Discord.
 
 ## Milestones
 Each is one session, one commit, and one test you can do yourself.

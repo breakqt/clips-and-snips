@@ -205,6 +205,8 @@ static void plans() {
     CHECK(is(1920, 1080, 60, 60, 19'000'000, 720, 30, 30'000'000));   // busy
     CHECK(is(1920, 1080, 60, 60, 19'000'000, 1080, 60, 900'000));     // calm: fits as it is
     CHECK(!planSized(1920, 1080, 60, 0, 3600, 19'000'000));
+    const auto av1 = planSized(1920, 1080, 60, 30'000'000, 60, 19'000'000, true);
+    CHECK(av1 && av1->height == 900 && av1->fps / av1->every == 30);  // H.264 gets 720 lines
 }
 
 int wmain(int argc, wchar_t** argv) {
@@ -219,11 +221,11 @@ int wmain(int argc, wchar_t** argv) {
                t.audio.size(), same ? "identical" : "DIFFERENT");
         return !same;
     }
-    if (argc == 6) {
+    if (argc == 6 || argc == 7) {  // a seventh word: AV1
         std::atomic<float> progress{0};
         const std::atomic<bool> cancel{false};
         const double t = nowSec();
-        const auto r = exportSized({argv[1], argv[2], _wtof(argv[3]), _wtof(argv[4]), {}, false}, int64_t(_wtof(argv[5]) * 1e6), progress, cancel);
+        const auto r = exportSized({argv[1], argv[2], _wtof(argv[3]), _wtof(argv[4]), {}, false}, int64_t(_wtof(argv[5]) * 1e6), progress, cancel, argc == 7);
         printf("from %.3f s, %.3f s long, %lld bytes, took %.1f s\n", r.start, r.seconds, r.bytes, nowSec() - t);
         return 0;
     }
@@ -297,10 +299,12 @@ int wmain(int argc, wchar_t** argv) {
 
         // From 2.7 s exactly: the tones land at 0.3-1.3 s and 1.3-2.3 s.
         const std::atomic<bool> go{false}, stop{true};
+        for (const bool av1 : {false, true})
         for (const int64_t limit : {90'000, 150'000, 400'000}) {
-            const auto r = exportSized({clip, to, 2.7, 5.5, {false, false}, true}, limit, progress, go);
+            const auto r = exportSized({clip, to, 2.7, 5.5, {false, false}, true}, limit, progress, go, av1);
             CHECK(std::abs(r.start - 2.7) < 0.001 && std::abs(r.seconds - 2.8) < 0.001 && progress == 1);
             CHECK(r.bytes <= limit && r.bytes == int64_t(fs::file_size(to)));
+            CHECK((MediaFile(to).video()->codecpar->codec_id == AV_CODEC_ID_AV1) == av1);
             t = readAll(to);
             CHECK(t.video.size() == 84 && t.audio.size() == 1);
             CHECK(std::abs(*std::min_element(t.videoTimes.begin(), t.videoTimes.end())) < 0.001);

@@ -182,7 +182,8 @@ private:
 
 class Browser {
 public:
-    Browser(HINSTANCE inst, int show, fs::path root, int64_t limitBytes) : library_(std::move(root)), limitBytes_(limitBytes) {
+    Browser(HINSTANCE inst, int show, fs::path root, int64_t limitBytes, bool av1)
+        : library_(std::move(root)), av1_(av1), limitBytes_(limitBytes) {
         WNDCLASSEXW wc{sizeof wc};
         wc.lpfnWndProc = [](HWND h, UINT m, WPARAM w, LPARAM l) -> LRESULT {
             auto* b = reinterpret_cast<Browser*>(GetWindowLongPtrW(h, GWLP_USERDATA));
@@ -555,16 +556,16 @@ private:
         cancel_ = false;
         smallExport_ = sized;
         try {
-            job.to = ClipLibrary::exportPath(library_.root(), job.from, sized ? wide(limitText()) : L"trim");
+            job.to = ClipLibrary::exportPath(library_.root(), job.from, sized ? wide(limitText()) + (av1_ ? L" AV1" : L"") : L"trim");
             exporting_ = true;
             // A running game goes first. The window keeps up, being the higher thread of the two.
             if (sized) {
                 SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
                 SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
             }
-            exportThread_ = std::thread([this, job, sized, limit = limitBytes_, h = wnd_] {
+            exportThread_ = std::thread([this, job, sized, av1 = av1_, limit = limitBytes_, h = wnd_] {
                 try {
-                    result_ = sized ? exportSized(job, limit, progress_, cancel_) : exportTrim(job, progress_);
+                    result_ = sized ? exportSized(job, limit, progress_, cancel_, av1) : exportTrim(job, progress_);
                 } catch (const std::exception& e) {
                     exportError_ = e.what();
                 }
@@ -602,7 +603,7 @@ private:
     // What the small export would look like, as the trim stands now.
     std::string smallForecast() const {
         const SIZE s = player_->size();
-        const auto p = planSized(s.cx, s.cy, player_->frameRate(), player_->videoRate(in_, out_), out_ - in_, limitBytes_);
+        const auto p = planSized(s.cx, s.cy, player_->frameRate(), player_->videoRate(in_, out_), out_ - in_, limitBytes_, av1_);
         if (!p) return "Too long to fit in " + limitText() + ". Trim it first.";
         char buf[160];
         snprintf(buf, sizeof buf, "%s: exactly %s to %s, %dx%d at %.0f fps, %.1f Mbps. %s", limitText().c_str(), clock(in_).c_str(),
@@ -894,6 +895,10 @@ private:
         ImGui::SameLine();
         if (ImGui::Button(("Export under " + limitText()).c_str())) startExport(true);
         ImGui::PopStyleColor(3);
+        ImGui::SameLine();
+        ImGui::Checkbox("AV1", &av1_);
+        ImGui::SetItemTooltip("Small export only. Sharper at the same size,\n"
+                              "but some older phones and PCs can't play it.");
         ImGui::EndDisabled();
         if (unmuted > 1) {
             ImGui::SameLine();
@@ -1005,7 +1010,7 @@ private:
     std::atomic<bool> exportDone_{false};
     std::atomic<float> progress_{0};
     std::atomic<bool> cancel_{false};
-    bool smallExport_ = false;
+    bool smallExport_ = false, av1_;
     int64_t limitBytes_;
     TrimResult result_;        // these two belong to the export until exportDone_
     std::string exportError_;
@@ -1015,6 +1020,7 @@ private:
 struct Settings {
     fs::path folder;
     int64_t limitBytes;
+    bool av1;
 };
 
 // Where the recorder puts its clips, by the same rule.
@@ -1032,13 +1038,13 @@ static Settings settings() {
         }
         if (!cfg.clipFolder.empty()) {
             const fs::path p = (dir / cfg.clipFolder).lexically_normal();
-            if (fs::is_directory(p, ec)) return {p, std::llround(cfg.exportLimitMB * 1e6)};
+            if (fs::is_directory(p, ec)) return {p, std::llround(cfg.exportLimitMB * 1e6), cfg.exportCodec == L"av1"};
         }
     }
     const int64_t limit = std::llround(cfg.exportLimitMB * 1e6);
     const fs::path videos = ClipLibrary::defaultFolder();
     fs::create_directories(videos);
-    return {videos, limit};
+    return {videos, limit, cfg.exportCodec == L"av1"};
 }
 
 int runBrowser(HINSTANCE inst, int show, const wchar_t* folder) {
@@ -1056,7 +1062,7 @@ int runBrowser(HINSTANCE inst, int show, const wchar_t* folder) {
         winrt::init_apartment(winrt::apartment_type::single_threaded);
         Settings s = settings();
         if (*folder) s.folder = fs::absolute(folder);
-        Browser b(inst, show, s.folder, s.limitBytes);
+        Browser b(inst, show, s.folder, s.limitBytes, s.av1);
         b.run();
         return 0;
     } catch (const winrt::hresult_error& e) {

@@ -7,7 +7,7 @@
 
 namespace fs = std::filesystem;
 
-std::optional<SizedPlan> planSized(int width, int height, int fps, int64_t sourceRate, double seconds, int64_t limit) {
+std::optional<SizedPlan> planSized(int width, int height, int fps, int64_t sourceRate, double seconds, int64_t limit, bool av1) {
     if (width < 2 || height < 2 || fps < 1 || seconds <= 0) return {};
     const double total = double(limit) * 8 * 0.98 / seconds;
     SizedPlan p;
@@ -19,6 +19,9 @@ std::optional<SizedPlan> planSized(int width, int height, int fps, int64_t sourc
     // Bits per pixel a picture needs: 0.055 for a busy game, less if the recorder needed little itself.
     double need = 0.055;
     if (sourceRate > 0) need = std::min(need, 0.6 * double(sourceRate) / (double(width) * height * fps));
+
+    // Measured on a League clip: AV1 with 30% fewer bits still scored above x264.
+    if (av1) need *= 0.7;
 
     // Whole steps only: every other frame is smooth, two out of three is not.
     const auto step = [&](int most) { return std::max(1, int(std::ceil(double(fps) / most - 0.05))); };
@@ -59,8 +62,8 @@ class SizedVideo {
 public:
     using Sink = std::function<void(const AVPacket*)>;
 
-    SizedVideo(const TrimJob& job, const SizedPlan& plan, const std::atomic<bool>& cancel)
-        : src_(job.from), in_(job.in), out_(job.out), plan_(plan), cancel_(cancel) {}
+    SizedVideo(const TrimJob& job, const SizedPlan& plan, bool av1, const std::atomic<bool>& cancel)
+        : src_(job.from), in_(job.in), out_(job.out), plan_(plan), av1_(av1), cancel_(cancel) {}
 
     double start() const { return start_; }     // of the first frame kept; known after a pass
     int64_t frames() const { return frames_; }  // length in output frames
@@ -125,8 +128,8 @@ public:
 
 private:
     void openEncoder(int pass, int64_t rate, const std::string& stats) {
-        const AVCodec* codec = avcodec_find_encoder_by_name("libx264");
-        if (!codec) throw std::runtime_error("no x264 in this FFmpeg build");
+        const AVCodec* codec = avcodec_find_encoder_by_name(av1_ ? "libsvtav1" : "libx264");
+        if (!codec) throw std::runtime_error(av1_ ? "no AV1 encoder in this FFmpeg build" : "no x264 in this FFmpeg build");
         enc_.reset(avcodec_alloc_context3(codec));
         if (!enc_) throw std::bad_alloc();
         AVCodecContext* x = enc_.get();
@@ -145,11 +148,13 @@ private:
         x->chroma_sample_location = from->chroma_location;
         x->flags |= AV_CODEC_FLAG_GLOBAL_HEADER | (pass == 1 ? AV_CODEC_FLAG_PASS1 : AV_CODEC_FLAG_PASS2);
         AVDictionary* o = nullptr;
-        av_dict_set(&o, "preset", "slow", 0);
-        av_dict_set(&o, "stats", stats.c_str(), 0);
+        av_dict_set(&o, "preset", av1_ ? "6" : "slow", 0);
+        if (!av1_) av_dict_set(&o, "stats", stats.c_str(), 0);
+        else if (pass == 1) notes_.clear();
+        else x->stats_in = notes_.data();  // stays ours; the encoder only reads it
         const int r = avcodec_open2(x, codec, &o);
         av_dict_free(&o);
-        ffcheck(r, "open x264");
+        ffcheck(r, av1_ ? "open AV1 encoder" : "open x264");
     }
 
     FfPtr<AVFrame> scaled(const AVFrame* f) {
@@ -192,6 +197,8 @@ private:
         if (!p) throw std::bad_alloc();
         for (;;) {
             const int r = avcodec_receive_packet(enc_.get(), p.get());
+            // AV1 hands its notes over here, the last of them at the end; x264 writes its own file.
+            if (av1_ && (r >= 0 || r == AVERROR_EOF) && (enc_->flags & AV_CODEC_FLAG_PASS1) && enc_->stats_out) notes_ += enc_->stats_out;
             if (r == AVERROR(EAGAIN) || r == AVERROR_EOF) return;
             ffcheck(r, "encode video");
             if (p->duration <= 0) p->duration = 1;
@@ -203,6 +210,8 @@ private:
     MediaFile src_;
     double in_, out_;
     SizedPlan plan_;
+    bool av1_;
+    std::string notes_;  // AV1 only: from the first pass, for the second
     const std::atomic<bool>& cancel_;
     FfPtr<AVCodecContext> enc_;
     FfPtr<SwsContext> sws_;
@@ -212,16 +221,17 @@ private:
 
 }  // namespace
 
-TrimResult exportSized(const TrimJob& job, int64_t limit, std::atomic<float>& progress, const std::atomic<bool>& cancel) {
+TrimResult exportSized(const TrimJob& job, int64_t limit, std::atomic<float>& progress, const std::atomic<bool>& cancel,
+                       bool av1) {
     if (job.out <= job.in) throw std::runtime_error("the end is before the start");
     MediaFile sound(job.from);
     const AVCodecParameters* par = sound.video()->codecpar;
-    const auto plan = planSized(par->width, par->height, sound.frameRate(), sound.videoRate(job.in, job.out), job.out - job.in, limit);
+    const auto plan = planSized(par->width, par->height, sound.frameRate(), sound.videoRate(job.in, job.out), job.out - job.in, limit, av1);
     if (!plan) throw std::runtime_error("too long for this size; trim it first");
 
     const TempFolder temp;
     const std::string stats = utf8((temp.path / L"pass").native());
-    SizedVideo video(job, *plan, cancel);
+    SizedVideo video(job, *plan, av1, cancel);
     video.run(1, plan->videoRate, stats, {}, {}, [&](float p) { progress = p * 0.3f; });
     const double start = video.start(), seconds = double(video.frames()) * plan->every / plan->fps;
 

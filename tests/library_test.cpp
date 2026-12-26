@@ -23,10 +23,11 @@ static void config() {
     c.clipFolder = L"D:\\Clips \"new\"";
     c.storageLimitGB = 0.5;
     c.exportLimitMB = 9.5;
+    c.exportCodec = L"av1";
     c.apps = {{L"C:\\Games\\A\\a.exe", L"Pok\u00e9mon", false}, {L"b.exe", L"", true}};
     const Config back = Config::parse(c.json());
-    CHECK(back.clipFolder == c.clipFolder && back.apps == c.apps && back.storageLimitGB == 0.5 && back.exportLimitMB == 9.5);
-    CHECK(Config::parse("{}").exportLimitMB == 19);
+    CHECK(back.clipFolder == c.clipFolder && back.apps == c.apps && back.storageLimitGB == 0.5 && back.exportLimitMB == 9.5 && back.exportCodec == L"av1");
+    CHECK(Config::parse("{}").exportLimitMB == 19 && Config::parse("{}").exportCodec == L"h264");
     CHECK(back.storageLimitBytes() == 512LL * 1024 * 1024);
     CHECK(Config::parse("{}").storageLimitGB == 0);  // never deletes unless asked
     CHECK(back.rule(L"c:\\games\\a\\A.EXE")->name == L"Pok\u00e9mon");
