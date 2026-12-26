@@ -1,11 +1,15 @@
 // Unit tests for settings, game detection and the clip index. Works only in
 // its own folder under %TEMP%.
+#include "../src/app_icon.h"
 #include "../src/clip_library.h"
 #include "../src/config.h"
 #include "../src/game_detect.h"
+#include "../src/recorder_link.h"
 #include "../src/text.h"
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
+#include <thread>
 
 namespace fs = std::filesystem;
 
@@ -35,6 +39,7 @@ static void config() {
     CHECK(back.rule(L"c:\\games\\a\\A.EXE")->name == L"Pok\u00e9mon");
     CHECK(back.rule(L"D:\\x\\B.exe")->ignore);
     CHECK(!back.rule(L"D:\\x\\a.exe"));
+    CHECK(back.ignores(L"D:\\x\\B.exe") && !back.ignores(L"C:\\games\\a\\a.exe") && !back.ignores(L"D:\\x\\a.exe"));
     for (const char* bad : {"", "{", "{\"fps\": 0}", "{\"fps\": \"60\"}", "{\"storageLimitGB\": -1}", "{\"hotkey\": \"S\"}",
                             "{\"audio\": \"all\"}", "{\"recordCodec\": \"vp9\"}", "{\"apps\": [{\"exe\": \"a.exe\"}]}", "{\"clipFolder\": \"D:\\Clips\"}"}) {
         bool threw = false;
@@ -216,6 +221,57 @@ static void defaultFolder(const fs::path& videos) {
     CHECK(ClipLibrary::defaultFolderIn(videos) == videos / L"Clipper");  // clips from before the rename stay in view
 }
 
+// Under a name of its own, as the real recorder may be running.
+static void recorderLink() {
+    const std::wstring name = L"Local\\ClipsAndSnipsTest" + std::to_wstring(GetCurrentProcessId());
+    CHECK(!readRecorder(name.c_str()));
+    {
+        RecorderPublisher link(name.c_str());
+        CHECK(link.ok() && readRecorder(name.c_str()) == RecorderState());
+        RecorderState s{RecorderState::Buffering, true, HWND(0x1234), L"Pok\u00e9mon", L"C:\\a.exe", L"Title", 5LL << 30, 6LL << 30, 42, 60};
+        link.publish(s);
+        CHECK(readRecorder(name.c_str()) == s);
+        link.publish({});  // nothing is left of the longer texts
+        CHECK(readRecorder(name.c_str()) == RecorderState());
+        s.game = std::wstring(126, L'x') + L"\U0001F3AE!";  // the cut would fall inside the emoji
+        link.publish(s);
+        CHECK(readRecorder(name.c_str())->game == std::wstring(126, L'x'));
+
+        // A reader never sees half of one state and half of another.
+        std::atomic<bool> stop{false};
+        std::thread writer([&] {
+            for (int i = 0; !stop; ++i) {
+                RecorderState w;
+                w.bufferKeep = i % 26;
+                w.title = std::wstring(200, wchar_t(L'a' + i % 26));
+                link.publish(w);
+                if (i % 50 == 0) Sleep(0);
+            }
+        });
+        int read = 0, torn = 0;
+        for (int i = 0; i < 20000; ++i)
+            if (const auto r = readRecorder(name.c_str()); r && r->title.size() == 200) {
+                ++read;
+                torn += r->title != std::wstring(200, wchar_t(L'a' + r->bufferKeep));
+            }
+        stop = true;
+        writer.join();
+        CHECK(read > 1000 && torn == 0);
+    }
+    CHECK(!readRecorder(name.c_str()));  // the recorder ended
+}
+
+static void icons() {
+    wchar_t windows[MAX_PATH];
+    GetWindowsDirectoryW(windows, MAX_PATH);
+    for (const int size : {18, 40}) {
+        const auto px = appIcon(windows + std::wstring(L"\\explorer.exe"), size);
+        CHECK(px.size() == size_t(size) * size);
+        CHECK(std::any_of(px.begin(), px.end(), [](uint32_t p) { return p >> 24 == 255; }));
+    }
+    CHECK(appIcon(L"C:\\no such file.exe", 40).empty() && appIcon(L"", 40).empty());
+}
+
 // With paths: only prints which game each is, going by what is installed here.
 int wmain(int argc, wchar_t** argv) {
     if (argc > 1) {
@@ -232,6 +288,8 @@ int wmain(int argc, wchar_t** argv) {
         detection(tmp / L"detect");
         library(tmp / L"clips");
         defaultFolder(tmp / L"videos");
+        recorderLink();
+        icons();
     } catch (const std::exception& e) {
         printf("FAILED: %s\n", e.what());
         ++g_failed;

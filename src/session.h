@@ -15,6 +15,11 @@ struct SessionOptions {
     std::string out;
 };
 
+struct BufferUse {
+    size_t used = 0, size = 0;    // bytes of video
+    int seconds = 0, keep = 0;    // held now, and when full
+};
+
 struct SessionHooks {
     std::function<void(const std::string&)> log;   // any thread
     std::function<void(const std::string&)> notice;  // problems to show the user; any thread, optional
@@ -23,6 +28,7 @@ struct SessionHooks {
     std::function<std::filesystem::path()> newClip;  // where it goes; called on the saving thread
     std::function<void(const std::filesystem::path&)> saved;  // on the saving thread; empty = failed
     std::function<void()> ready;                   // buffering has begun
+    std::function<void(const BufferUse&)> buffer;  // once a second, on the capture thread; optional
 };
 
 enum class SessionEnd {

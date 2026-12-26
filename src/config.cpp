@@ -130,6 +130,11 @@ const AppRule* Config::rule(const std::wstring& exePath) const {
     return byName;
 }
 
+bool Config::ignores(const std::wstring& exePath) const {
+    const AppRule* r = rule(exePath);
+    return r && r->ignore;
+}
+
 void Config::setRule(AppRule r) {
     // A full path outranks a bare name, so a hand-typed one can stay.
     removeRule(r.exe);

@@ -6,6 +6,7 @@
 #include "ff.h"
 #include "game_detect.h"
 #include "hotkey.h"
+#include "recorder_link.h"
 #include "resource.h"
 #include "session.h"
 #include "sleep_watch.h"
@@ -148,12 +149,13 @@ public:
             return app ? app->handle(h, m, w, l) : DefWindowProcW(h, m, w, l);
         };
         wc.hInstance = inst;
-        wc.lpszClassName = L"ClipperTray";
+        wc.lpszClassName = kRecorderClass;
         RegisterClassW(&wc);
         // A hidden normal window: message-only ones miss the taskbar and shutdown broadcasts.
         wnd_ = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, kAppName, WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
         if (!wnd_) throw std::runtime_error("can't create the tray window");
         SetWindowLongPtrW(wnd_, GWLP_USERDATA, LONG_PTR(this));
+        if (!link_.ok()) log("no shared memory, so the window can't show what is being recorded");
         addIcon();
         detector_.scan();
         scanned_ = nowSec();
@@ -217,7 +219,30 @@ private:
         shown_.clear();
     }
 
+    // What the window shows. The buffer's numbers come in once a second.
+    void publish() {
+        RecorderState s;
+        if (const auto& t = active_ ? active_ : resume_) {
+            s.phase = !active_ ? RecorderState::Interrupted : stop_ ? RecorderState::Stopping
+                      : ready_ ? RecorderState::Buffering : RecorderState::Starting;
+            s.manual = t->manual;
+            s.hwnd = t->hwnd;
+            s.game = t->game;
+            s.path = t->path;
+            wchar_t title[256];
+            s.title.assign(title, GetWindowTextW(t->hwnd, title, 256));
+        }
+        if (s.phase == RecorderState::Buffering) {
+            s.bufferUsed = bufferUsed_;
+            s.bufferSize = bufferSize_;
+            s.bufferSeconds = bufferSeconds_;
+            s.bufferKeep = bufferKeep_;
+        }
+        link_.publish(s);
+    }
+
     void updateIcon() {
+        publish();
         const std::wstring tip = kAppName + (L": " + status());
         if (tip == shown_) return;
         shown_ = tip;
@@ -275,8 +300,12 @@ private:
         log("settings changed");
         if (old.storageLimitGB != cfg_.storageLimitGB) toldOver_ = false;
         resolved_.clear();
+        if (resume_ && cfg_.ignores(resume_->path) && !old.ignores(resume_->path)) resume_.reset();
         if (active_) {
-            if (const auto g = active_->manual ? manualName(active_->path) : detector_.resolve(active_->path, cfg_)) {
+            // Ignoring a program also ends a recording of it that was started by hand.
+            if (cfg_.ignores(active_->path) && !old.ignores(active_->path)) {
+                stopRecording();
+            } else if (const auto g = active_->manual ? manualName(active_->path) : detector_.resolve(active_->path, cfg_)) {
                 setGame(*g);
                 if (!old.recordsLike(cfg_)) restartWith(refreshed(*active_));
             } else {
@@ -392,6 +421,8 @@ private:
         resume_.reset();
         setGame(t.game);
         stop_ = ready_ = saveWanted_ = false;
+        bufferUsed_ = bufferSize_ = 0;
+        bufferSeconds_ = bufferKeep_ = 0;
         log("recording " + utf8(t.game) + " (" + utf8(t.path) + "), " + std::to_string(t.size.cx) + "x" +
             std::to_string(t.size.cy) + (t.manual ? ", chosen by hand" : ""));
 
@@ -435,6 +466,12 @@ private:
             ready_ = true;
             PostMessageW(wnd_, WM_READY, 0, 0);
         };
+        hooks.buffer = [this](const BufferUse& b) {
+            bufferUsed_ = int64_t(b.used);
+            bufferSize_ = int64_t(b.size);
+            bufferSeconds_ = b.seconds;
+            bufferKeep_ = b.keep;
+        };
         worker_ = std::thread([this, opt, hooks] {
             std::string error;
             SessionEnd how = SessionEnd::Done;
@@ -464,6 +501,29 @@ private:
         if (!active_) return startRecording(t);
         next_ = t;
         stop_ = true;
+    }
+
+    // The window asks for this one, or for none in particular. What is already
+    // being recorded goes on, buffer and all, if that is still the right one.
+    void captureFor(HWND h) {
+        if (closed_) return;
+        const auto byHand = [](const std::optional<Target>& t) { return t && t->manual; };
+        const bool running = active_ && !stop_;
+        if (!h) {
+            if (!byHand(active_) && !byHand(next_) && !byHand(resume_)) return;
+            log("the window asks for automatic capture");
+            if (running && gameFor(active_->path)) active_->manual = false;
+            else stopRecording();
+        } else if (running && active_->hwnd == h) {
+            active_->manual = true;
+        } else {
+            const Win w = describeWindow(h);
+            if (!IsWindow(h) || w.path.empty() || w.pid == GetCurrentProcessId())
+                return notify(L"That window can't be recorded. It may have closed.");
+            log("the window asks for " + utf8(w.exe));
+            restartWith({h, w.pid, w.path, w.exe, manualName(w.path), pictureSize(h), true});
+        }
+        updateIcon();
     }
 
     void onEnded(const std::string& error, SessionEnd how) {
@@ -794,6 +854,10 @@ private:
         case WM_TIMER:
             if (config_->changed()) loadConfig(false);
             if (resumeRecording()) lookForGame();
+            publish();
+            return 0;
+        case WM_CAPTURE:
+            captureFor(HWND(l));
             return 0;
         case WM_POWERBROADCAST:
             if (w == PBT_APMSUSPEND) onSuspend();
@@ -896,6 +960,9 @@ private:
     HPOWERNOTIFY power_ = nullptr;
     std::thread worker_;
     std::atomic<bool> stop_{false}, ready_{false}, saveWanted_{false};
+    std::atomic<int64_t> bufferUsed_{0}, bufferSize_{0};
+    std::atomic<int> bufferSeconds_{0}, bufferKeep_{0};
+    RecorderPublisher link_;
 
     std::mutex shared_;  // guards the rest, which the saving thread reads
     std::wstring game_;

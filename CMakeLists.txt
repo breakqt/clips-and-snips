@@ -39,6 +39,8 @@ add_library(core STATIC
   src/pointer.cpp
   src/session.cpp
   src/window_info.cpp
+  src/recorder_link.cpp
+  src/app_icon.cpp
   src/config.cpp
   src/clip_library.cpp
   src/game_detect.cpp
@@ -65,7 +67,7 @@ target_include_directories(core SYSTEM PUBLIC "${FFMPEG_DIR}/include")
 target_include_directories(core PRIVATE "${SHADER_DIR}")
 target_link_directories(core PUBLIC "${FFMPEG_DIR}/lib")
 target_link_libraries(core PUBLIC avcodec avformat avutil swresample swscale d3d11 dxgi dwmapi windowsapp shell32 ole32
-  user32 advapi32 version mmdevapi avrt)
+  user32 gdi32 advapi32 version mmdevapi avrt)
 
 # The app: lives in the tray, no console.
 # With --browse it is the clip browser instead, as a separate process.

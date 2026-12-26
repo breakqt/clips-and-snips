@@ -1,13 +1,16 @@
 #include "browser_ui.h"
+#include "app_icon.h"
 #include "audio_wasapi.h"
 #include "clip_library.h"
 #include "config.h"
 #include "exporter.h"
 #include "hotkey.h"
 #include "player.h"
+#include "recorder_link.h"
 #include "sized_export.h"
 #include "text.h"
 #include "thumbnails.h"
+#include "window_info.h"
 #include <algorithm>
 #include <cfloat>
 #include <d3dcompiler.h>
@@ -242,6 +245,14 @@ static fs::path recorderFolder(const ConfigFile& file, const Config& cfg) {
     return videos;
 }
 
+static std::string shortened(std::wstring s, size_t max) {
+    if (s.size() > max) {
+        s.resize(IS_HIGH_SURROGATE(s[max - 2]) ? max - 2 : max - 1);
+        s += L'\x2026';
+    }
+    return utf8(s);
+}
+
 static int64_t exportLimit(const Config& cfg) { return std::llround(cfg.exportLimitMB * 1e6); }
 
 class Browser {
@@ -321,6 +332,11 @@ public:
                 if (file_.changed()) {
                     loadConfig();
                     busy_ = kSettle;
+                }
+                if (auto now = readRecorder(); now != recorder_) {
+                    recorder_ = std::move(now);
+                    loadIcon();
+                    busy_ = std::max(busy_, 2);
                 }
             }
             if (later_) {
@@ -438,6 +454,8 @@ private:
         set({ImGuiCol_SliderGrab, ImGuiCol_ScrollbarGrab, ImGuiCol_ScrollbarGrabHovered}, kTaupe);
         set({ImGuiCol_Header, ImGuiCol_PlotHistogram}, kBrown);
         set({ImGuiCol_ScrollbarBg}, IM_COL32_BLACK_TRANS);
+        set({ImGuiCol_TextSelectedBg}, kPanelActive);
+        set({ImGuiCol_ModalWindowDimBg}, IM_COL32(0, 0, 0, 140));
         ImGui::GetStyle() = s;
     }
 
@@ -459,6 +477,7 @@ private:
         case WM_DPICHANGED: {
             const RECT r = *reinterpret_cast<RECT*>(l);
             setStyle();
+            loadIcon();
             SetWindowPos(h, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
             return 0;
         }
@@ -644,20 +663,34 @@ private:
     }
 
     // The recorder notices the new file within a second.
-    void change(const std::function<void(Config&)>& edit) {
+    bool change(const std::function<void(Config&)>& edit) {
         settingsProblem_.clear();
         try {
             apply(file_.update(edit));
+            return true;
         } catch (const std::exception& e) {
             settingsProblem_ = std::string("Not saved: ") + e.what();
+            return false;
         }
+    }
+
+    // Runs f on the library new clips go into, which may not be the one on show.
+    template <class F>
+    void withRecorderLibrary(F&& f) {
+        const fs::path folder = recorderFolder(file_, cfg_);
+        if (folder == library_.root()) return f(library_);
+        ClipLibrary other(folder);
+        f(other);
     }
 
     void refreshStorage() {
         storage_ = {};
         try {
             const fs::path folder = recorderFolder(file_, cfg_);
-            storage_.clips = folder == library_.root() ? library_.usage() : ClipLibrary(folder).usage();
+            withRecorderLibrary([&](const ClipLibrary& l) {
+                storage_.clips = l.usage();
+                storage_.last = l.last();
+            });
             ULARGE_INTEGER free{}, total{};
             if (GetDiskFreeSpaceExW(folder.c_str(), &free, &total, nullptr)) {
                 storage_.free = int64_t(free.QuadPart);
@@ -717,6 +750,108 @@ private:
         } catch (const std::exception& e) {
             settingsProblem_ = std::string("Not saved: ") + e.what();
         }
+    }
+
+    // ---- the recorder
+
+    static com_ptr<ID3D11ShaderResourceView> iconImage(ID3D11Device* dev, const std::wstring& exe, int px) {
+        com_ptr<ID3D11ShaderResourceView> view;
+        const auto pixels = appIcon(exe, px);
+        if (pixels.empty()) return view;
+        const CD3D11_TEXTURE2D_DESC d(DXGI_FORMAT_B8G8R8A8_UNORM, UINT(px), UINT(px), 1, 1);
+        const D3D11_SUBRESOURCE_DATA data{pixels.data(), UINT(px) * 4, 0};
+        com_ptr<ID3D11Texture2D> tex;
+        if (SUCCEEDED(dev->CreateTexture2D(&d, &data, tex.put()))) dev->CreateShaderResourceView(tex.get(), nullptr, view.put());
+        return view;
+    }
+
+    // Two sizes, as one scaled down would look rough.
+    void loadIcon() {
+        const std::wstring path = recorder_ ? recorder_->path : L"";
+        if (path == iconPath_ && scale_ == iconScale_) return;
+        iconPath_ = path;
+        iconScale_ = scale_;
+        smallIcon_ = iconImage(dev_.get(), path, int(18 * scale_));
+        largeIcon_ = iconImage(dev_.get(), path, int(40 * scale_));
+    }
+
+    // Asks once, when a list opens: looking at every window takes too long for each frame.
+    void refreshWindows() {
+        windows_ = listWindows();
+        std::erase_if(windows_, [](const Win& w) { return w.path.empty() || w.pid == GetCurrentProcessId(); });
+    }
+
+    void capture(HWND target) {
+        settingsProblem_.clear();
+        if (!requestCapture(target)) settingsProblem_ = "The recorder can't be reached.";
+    }
+
+    void ignoreApp(const std::wstring& exe) {
+        change([&](Config& c) { c.setRule({exe, L"", true}); });
+    }
+
+    void pickIgnored() {
+        com_ptr<IFileOpenDialog> d;
+        if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(d.put())))) {
+            settingsProblem_ = "The file picker didn't open.";
+            return;
+        }
+        FILEOPENDIALOGOPTIONS options = 0;
+        d->GetOptions(&options);
+        d->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
+        d->SetTitle(L"Program to ignore");
+        const COMDLG_FILTERSPEC programs{L"Programs", L"*.exe"};
+        d->SetFileTypes(1, &programs);
+        com_ptr<IShellItem> item;
+        wchar_t* path = nullptr;
+        if (FAILED(d->Show(wnd_)) || FAILED(d->GetResult(item.put())) || FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) return;
+        const std::wstring exe = path;
+        CoTaskMemFree(path);
+        ignoreApp(exe);
+    }
+
+    void askRename(const std::wstring& path, const std::wstring& game) {
+        settingsProblem_.clear();
+        rename_ = {};
+        rename_.path = path;
+        try {
+            withRecorderLibrary([&](const ClipLibrary& l) {
+                rename_.games = l.games();
+                rename_.existing = l.countElsewhere(path, L"");
+            });
+        } catch (const std::exception& e) {
+            settingsProblem_ = std::string("The clip folder can't be read: ") + e.what();
+        }
+        for (const auto& r : cfg_.apps)
+            if (!r.ignore && std::find(rename_.games.begin(), rename_.games.end(), r.name) == rename_.games.end()) rename_.games.push_back(r.name);
+        rename_.move = rename_.existing > 0;
+        setRenameText(game);
+        rename_.open = true;
+    }
+
+    void setRenameText(const std::wstring& name) {
+        // Three bytes at most for each of these, so nothing is cut in the middle of a letter.
+        snprintf(rename_.name, sizeof rename_.name, "%s", utf8(name.substr(0, 127)).c_str());
+    }
+
+    // The recorder reads the new name from config.json; the clips are moved from here.
+    void rename(const std::wstring& path, const std::wstring& name, bool move) {
+        if (!change([&](Config& c) { c.setRule({path, name, false}); }) || !move) return;
+        // The clip in the editor is held open, which would keep it from moving.
+        const auto open = std::find_if(library_.clips().begin(), library_.clips().end(), [&](const Clip& c) { return c.file == selected_; });
+        if (open != library_.clips().end() && lower(open->exe) == lower(path) && open->game != name && !(exporting_ && exportFrom_ == selected_)) {
+            const Tab tab = tab_;
+            close();
+            tab_ = tab;
+        }
+        try {
+            ClipLibrary::Moved m;
+            withRecorderLibrary([&](ClipLibrary& l) { m = l.moveTo(path, name); });
+            if (m.failed) settingsProblem_ = std::to_string(m.failed) + " clip(s) are in use and stayed where they were.";
+        } catch (const std::exception& e) {
+            settingsProblem_ = std::string("Moving the clips failed: ") + e.what();
+        }
+        scan();
     }
 
     void pickFolder() {
@@ -953,6 +1088,7 @@ private:
             drawSettings();
             ImGui::EndChild();
         }
+        drawRename();
         ImGui::End();
     }
 
@@ -970,7 +1106,60 @@ private:
         tab("Editor", Tab::Editor);
         ImGui::SameLine();
         tab("Settings", Tab::Settings);
+        ImGui::SameLine();
+        drawPill(vp->Pos.x + vp->Size.x - ImGui::GetStyle().WindowPadding.x);
         ImGui::SetCursorPosY(height + pad);
+    }
+
+    // What the recorder is doing, up to the right edge of the tab bar.
+    std::string recorderStatus() const {
+        if (!recorder_) return "Recorder not running";
+        switch (recorder_->phase) {
+        case RecorderState::Starting: return "Starting";
+        case RecorderState::Buffering: return "Buffering";
+        case RecorderState::Stopping: return "Stopping";
+        case RecorderState::Interrupted: return "Interrupted";
+        default: return "Waiting for a game";
+        }
+    }
+
+    void drawPill(float right) {
+        const std::string status = recorderStatus(), game = recorder_ ? shortened(recorder_->game, 40) : "";
+        const float h = ImGui::GetFrameHeight(), pad = 12 * scale_, dot = 5 * scale_, gap = 8 * scale_, icon = float(int(18 * scale_));
+        const bool image = smallIcon_ && !game.empty();
+        const ImVec2 from = ImGui::GetCursorScreenPos();
+        const float statusWidth = ImGui::CalcTextSize(status.c_str()).x;
+        const float fixed = pad * 2 + dot * 2 + gap + statusWidth + (image ? gap + icon : 0) + (game.empty() ? 0 : gap);
+        const float gameWidth = std::clamp(right - from.x - fixed, 0.f, ImGui::CalcTextSize(game.c_str()).x);
+        const ImVec2 size{fixed + gameWidth, h}, at{right - size.x, from.y};
+        ImGui::SetCursorScreenPos(at);
+        if (ImGui::InvisibleButton("recorder", size)) show(Tab::Settings);
+        const bool hover = ImGui::IsItemHovered();
+        if (hover) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 end{at.x + size.x, at.y + h};
+        dl->AddRectFilled(at, end, hover ? kPanelHover : kWindow, h / 2);
+        dl->AddRect(at, end, kMauve, h / 2);
+        // Filled only while there is something to save.
+        const bool live = recorder_ && recorder_->phase == RecorderState::Buffering;
+        const ImVec2 mid{at.x + pad + dot, at.y + h / 2};
+        if (live) dl->AddCircleFilled(mid, dot, kText);
+        else dl->AddCircle(mid, dot, kMauve, 0, 1.5f * scale_);
+        const float y = at.y + (h - ImGui::GetTextLineHeight()) / 2;
+        float x = mid.x + dot + gap;
+        dl->AddText({x, y}, live ? kText : kMauve, status.c_str());
+        x += statusWidth + gap;
+        if (image) {
+            const float top = std::floor(at.y + (h - icon) / 2);
+            x = std::floor(x);
+            dl->AddImage(ImTextureRef(ImTextureID(smallIcon_.get())), {x, top}, {x + icon, top + icon});
+            x += icon + gap;
+        }
+        if (!game.empty()) {
+            dl->PushClipRect({x, at.y}, {end.x - pad / 2, end.y}, true);
+            dl->AddText({x, y}, kText, game.c_str());
+            dl->PopClipRect();
+        }
     }
 
     // Selected rows are brown, so their text is white.
@@ -1416,6 +1605,7 @@ private:
         const bool two = all >= 760 * scale_;
         const float width = two ? std::floor((all - gap) / 2) : all;
         ImGui::BeginGroup();
+        drawRecorderCard(width);
         drawRecordingCard(width);
         drawSoundCard(width);
         drawExportCard(width);
@@ -1427,6 +1617,108 @@ private:
         drawIgnoredCard(width);
         ImGui::EndGroup();
         ImGui::EndDisabled();
+    }
+
+    void drawRecorderCard(float width) {
+        card("Now recording", width);
+        const RecorderState now = recorder_.value_or(RecorderState());
+        const bool active = !now.path.empty();
+        if (active) {
+            const float icon = float(int(40 * scale_));
+            if (largeIcon_) {
+                ImGui::Image(ImTextureRef(ImTextureID(largeIcon_.get())), {icon, icon});
+                ImGui::SameLine();
+            }
+            ImGui::BeginGroup();
+            ImGui::TextUnformatted(utf8(now.game).c_str());
+            ImGui::TextDisabled("%s", (recorderStatus() + "  \xC2\xB7  " + utf8(fs::path(now.path).filename())).c_str());
+            ImGui::EndGroup();
+            ImGui::SetItemTooltip("%s", utf8(now.path).c_str());
+        } else {
+            ImGui::TextUnformatted(recorderStatus().c_str());
+            hint(recorder_ ? "A game is picked up a few seconds after it comes to the front." : "Start Clips and Snips again to record.");
+        }
+
+        label("Buffer memory");
+        const auto mb = [](int64_t bytes) { return (long long)(bytes >> 20); };
+        char text[96] = "Nothing buffered";
+        if (now.bufferSize)
+            snprintf(text, sizeof text, "%lld of %lld MB, %d of %d s", mb(now.bufferUsed), mb(now.bufferSize), now.bufferSeconds, now.bufferKeep);
+        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32_WHITE);  // it runs over the brown
+        ImGui::ProgressBar(now.bufferSize ? float(double(now.bufferUsed) / double(now.bufferSize)) : 0, {-FLT_MIN, 0}, text);
+        ImGui::PopStyleColor();
+        if (now.bufferSize) ImGui::SetItemTooltip("All %lld MB are reserved in RAM while a game is recorded.", mb(now.bufferSize));
+
+        ImGui::BeginDisabled(!recorder_);
+        label("Target window");
+        const std::string title = now.title.empty() ? utf8(fs::path(now.path).filename()) : shortened(now.title, 60);
+        const std::string shown = !active ? "Automatic (games only)" : (now.manual ? "" : "Automatic: ") + title;
+        if (ImGui::BeginCombo("##window", shown.c_str(), ImGuiComboFlags_HeightLarge)) {
+            if (ImGui::IsWindowAppearing()) refreshWindows();
+            if (listRow("Automatic (games only)", !now.manual) && now.manual) capture(nullptr);
+            ImGui::Separator();
+            for (size_t i = 0; i < windows_.size(); ++i) {
+                const Win& w = windows_[i];
+                ImGui::PushID(int(i));
+                const bool chosen = now.manual && w.hwnd == now.hwnd;
+                if (listRow((shortened(w.title, 50) + "  (" + shortened(w.exe, 30) + ")").c_str(), chosen) && !chosen) capture(w.hwnd);
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::EndDisabled();
+
+        // With no game running, the last clip's app is the one to correct.
+        const auto& last = storage_.last;
+        const std::wstring path = active ? now.path : last ? last->exe : L"", game = active ? now.game : last ? last->game : L"";
+        if (!active && !path.empty())
+            ImGui::TextDisabled("Last clip: %s", (shortened(game, 40) + "  (" + shortened(fs::path(path).filename(), 30) + ")").c_str());
+        ImGui::BeginDisabled(path.empty());
+        if (ImGui::Button("Rename / reassign\xE2\x80\xA6")) later_ = [this, path, game] { askRename(path, game); };
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(path.empty() || cfg_.ignores(path));
+        if (ImGui::Button("Ignore this app")) later_ = [this, path] { ignoreApp(path); };
+        ImGui::EndDisabled();
+        ImGui::EndChild();
+    }
+
+    void drawRename() {
+        if (std::exchange(rename_.open, false)) ImGui::OpenPopup("rename");
+        const ImGuiViewport* vp = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos({vp->Pos.x + vp->Size.x / 2, vp->Pos.y + vp->Size.y / 2}, ImGuiCond_Always, {0.5f, 0.5f});
+        ImGui::SetNextWindowSize({440 * scale_, 0});
+        if (!ImGui::BeginPopupModal("rename", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) return;
+        ImGui::TextWrapped("File clips from %s under this game, now and from now on:", utf8(fs::path(rename_.path).filename()).c_str());
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        const float arrow = ImGui::GetFrameHeight(), gap = ImGui::GetStyle().ItemSpacing.x;
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - (rename_.games.empty() ? 0 : arrow + gap));
+        const bool enter = ImGui::InputText("##name", rename_.name, sizeof rename_.name,
+                                            ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+        if (!rename_.games.empty()) {
+            ImGui::SameLine();
+            if (ImGui::BeginCombo("##games", "", ImGuiComboFlags_NoPreview | ImGuiComboFlags_PopupAlignLeft)) {
+                for (const auto& g : rename_.games)
+                    if (listRow(utf8(g).c_str(), utf8(g) == rename_.name)) setRenameText(g);
+                ImGui::EndCombo();
+            }
+        }
+        ImGui::BeginDisabled(!rename_.existing);
+        ImGui::Checkbox(("Also move existing clips from this app (" + std::to_string(rename_.existing) + ")").c_str(), &rename_.move);
+        ImGui::EndDisabled();
+        std::wstring name = wide(rename_.name);
+        while (!name.empty() && name.back() == L' ') name.pop_back();
+        while (!name.empty() && name.front() == L' ') name.erase(0, 1);
+        ImGui::BeginDisabled(name.empty());
+        const bool save = brownButton("Save", {100 * scale_, 0});
+        ImGui::EndDisabled();
+        if ((save || enter) && !name.empty()) {
+            later_ = [this, path = rename_.path, name, move = rename_.move] { rename(path, name, move); };
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", {100 * scale_, 0}) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
     }
 
     void drawRecordingCard(float width) {
@@ -1595,7 +1887,22 @@ private:
             ImGui::PopID();
         }
         if (!any) ImGui::TextDisabled("None");
-        hint("These are never recorded. To add one, right-click the tray icon while it is being recorded.");
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::BeginCombo("##ignore", "Add an app\xE2\x80\xA6", ImGuiComboFlags_HeightLarge)) {
+            if (ImGui::IsWindowAppearing()) refreshWindows();
+            std::set<std::wstring> listed;
+            for (const Win& w : windows_) {
+                if (cfg_.ignores(w.path) || !listed.insert(lower(w.path)).second) continue;
+                ImGui::PushID(utf8(w.path).c_str());
+                if (listRow((shortened(w.exe, 30) + "  (" + shortened(w.title, 50) + ")").c_str(), false))
+                    later_ = [this, path = w.path] { ignoreApp(path); };
+                ImGui::PopID();
+            }
+            if (!listed.empty()) ImGui::Separator();
+            if (listRow("Another program\xE2\x80\xA6", false)) later_ = [this] { pickIgnored(); };
+            ImGui::EndCombo();
+        }
+        hint("These are never recorded, unless you pick their window as the target yourself.");
         ImGui::EndChild();
         if (!stop.empty()) change([&](Config& c) { c.removeRule(stop); });
     }
@@ -1619,8 +1926,23 @@ private:
         ClipLibrary::Usage clips;
         int64_t free = 0, total = 0;
         std::string folder;  // where new clips go
+        std::optional<Clip> last;
     } storage_;
     std::vector<std::wstring> mics_;
+
+    std::optional<RecorderState> recorder_;  // nothing = not running
+    std::wstring iconPath_;
+    float iconScale_ = 0;
+    com_ptr<ID3D11ShaderResourceView> smallIcon_, largeIcon_;
+    std::vector<Win> windows_;  // as of the last list that was opened
+    struct {
+        std::wstring path;
+        std::vector<std::wstring> games;
+        size_t existing = 0;
+        char name[384] = "";
+        bool move = false, open = false;
+    } rename_;
+
     int seconds_ = 0;       // the buffer slider while it is held
     bool sliding_ = false;
     double other_ = 0;      // the box in the open list of numbers

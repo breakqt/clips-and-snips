@@ -111,12 +111,14 @@ SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, cons
 
     std::optional<RingBuffer> ring;
     std::optional<ClipSaver> saver;
+    int kept = 0;
     if (replay) {
         const auto [bytes, keep] = ringSizeFor(enc->codec()->bit_rate, opt.keep);
         if (keep < opt.keep)
             log("WARNING: buffer shortened from " + std::to_string(opt.keep) + " s to " + std::to_string(keep) +
                 " s to stay under " + std::to_string(kMaxRingBytes >> 20) + " MB of locked RAM at " +
                 std::to_string(enc->codec()->bit_rate / 1000000) + " Mbps. Lower the bitrate for longer clips.");
+        kept = keep;
         ring.emplace(bytes, int64_t(keep + 2) * cfg.fps);
         for (auto& t : tracks) t->keep(keep + 4);
         saver.emplace(*ring, enc->codec(), tracks, int64_t(keep) * cfg.fps, log, hooks.saved);
@@ -194,7 +196,7 @@ SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, cons
     const double t0 = nowSec();
     for (size_t i = 0; i < tracks.size(); ++i)
         tracks[i]->start(t0, replay ? AudioTrack::Sink{} : [&mux, i](AVPacket* p) { mux->write(p, i + 1); });
-    double nextReport = t0 + 60;
+    double nextReport = t0 + 60, nextUse = t0;
     int64_t tick = 0, missed = 0, freshCount = 1;
     double lastFresh = t0, longestStill = 0, work = 0, worst = 0;
     bool fresh = true;
@@ -237,6 +239,11 @@ SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, cons
         if (replay) {
             pollSave(tick);
             serveSave(false);
+            if (hooks.buffer && begin >= nextUse) {
+                nextUse = begin + 1;
+                const auto s = ring->stats();
+                hooks.buffer({s.used, s.capacity, std::min(int(s.span / cfg.fps), kept), kept});
+            }
             if (begin >= nextReport) {
                 nextReport += 60;
                 logBuffer(*ring, cfg.fps, log);

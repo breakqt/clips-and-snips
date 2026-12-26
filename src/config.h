@@ -35,6 +35,7 @@ struct Config {
     std::string json() const;
 
     const AppRule* rule(const std::wstring& exePath) const;
+    bool ignores(const std::wstring& exePath) const;
     void setRule(AppRule r);  // replaces whatever applied to this exe
     void removeRule(const std::wstring& exe);
     int64_t storageLimitBytes() const { return int64_t(storageLimitGB * 1024 * 1024 * 1024); }
