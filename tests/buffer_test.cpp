@@ -156,6 +156,18 @@ static void hotkeys() {
     CHECK(Hotkey::parse(L"alt + f10").vk == VK_F10);
     CHECK(Hotkey::parse(L"Ctrl+Shift+S").mods == (MOD_CONTROL | MOD_SHIFT));
     CHECK(Hotkey::parse(L"Pause").vk == VK_PAUSE);
+    HotkeyWatch watch;
+    CHECK(!watch.pressed(VK_F10, true, MOD_ALT));  // not set yet
+    watch.set(Hotkey::parse(L"Alt+F10"));
+    CHECK(watch.pressed(VK_F10, true, MOD_ALT));
+    CHECK(!watch.pressed(VK_F10, true, MOD_ALT));  // key repeat
+    CHECK(!watch.pressed(VK_F10, false, MOD_ALT));
+    CHECK(watch.pressed(VK_F10, true, MOD_ALT));
+    watch.pressed(VK_F10, false, 0);
+    CHECK(!watch.pressed(VK_F10, true, 0));
+    watch.pressed(VK_F10, false, 0);
+    CHECK(!watch.pressed(VK_F10, true, MOD_ALT | MOD_SHIFT));
+    CHECK(!watch.pressed(VK_F9, true, MOD_ALT));
     for (const wchar_t* bad : {L"", L"Alt", L"S", L"Shift+S", L"A+B", L"F25", L"Alt+", L"Space", L"Ctrl+Nope"}) {
         bool threw = false;
         try { Hotkey::parse(bad); } catch (const std::runtime_error&) { threw = true; }

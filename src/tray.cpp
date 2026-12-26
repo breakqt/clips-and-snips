@@ -319,9 +319,38 @@ private:
 
     void registerHotkey() {
         UnregisterHotKey(wnd_, kHotkeyId);
+        rawHotkey_.set({});
         const Hotkey hk = Hotkey::parse(cfg_.hotkey);
-        if (!RegisterHotKey(wnd_, kHotkeyId, hk.mods | MOD_NOREPEAT, hk.vk))
+        if (!RegisterHotKey(wnd_, kHotkeyId, hk.mods | MOD_NOREPEAT, hk.vk)) {
             notify(L"Another program already uses " + cfg_.hotkey + L". Choose another hotkey in config.json.");
+            return;
+        }
+        // A game can switch off other programs' hotkeys while it is in front. Raw input still arrives.
+        const RAWINPUTDEVICE keyboard{0x01, 0x06, RIDEV_INPUTSINK, wnd_};
+        if (RegisterRawInputDevices(&keyboard, 1, sizeof keyboard)) rawHotkey_.set(hk);
+        else log("hotkey: no raw input, error " + std::to_string(GetLastError()));
+    }
+
+    void onRawInput(HRAWINPUT input) {
+        RAWINPUT r;
+        UINT size = sizeof r;
+        if (GetRawInputData(input, RID_INPUT, &r, &size, sizeof(RAWINPUTHEADER)) == UINT(-1)) return;
+        if (r.header.dwType != RIM_TYPEKEYBOARD) return;
+        const auto held = [](int vk) { return GetAsyncKeyState(vk) < 0; };
+        const UINT mods = (held(VK_CONTROL) ? MOD_CONTROL : 0) | (held(VK_MENU) ? MOD_ALT : 0) |
+                          (held(VK_SHIFT) ? MOD_SHIFT : 0) | (held(VK_LWIN) || held(VK_RWIN) ? MOD_WIN : 0);
+        if (rawHotkey_.pressed(r.data.keyboard.VKey, !(r.data.keyboard.Flags & RI_KEY_BREAK), mods)) onHotkey("raw input");
+    }
+
+    // One press usually arrives both ways; it saves one clip.
+    void onHotkey(const char* how) {
+        log(std::string("hotkey: pressed, from ") + how);
+        const LONG at = GetMessageTime();
+        const LONG since = LONG(DWORD(at) - DWORD(pressedAt_));
+        if (pressed_ && since > -150 && since < 150) return;
+        pressed_ = true;
+        pressedAt_ = at;
+        requestSave();
     }
 
     // ---- clip folder. usableRoot runs on the saving thread too.
@@ -778,8 +807,11 @@ private:
             if (w == PBT_APMRESUMEAUTOMATIC || w == PBT_APMRESUMESUSPEND) onResume();
             return TRUE;
         case WM_HOTKEY:
-            requestSave();
+            onHotkey("Windows");
             return 0;
+        case WM_INPUT:
+            onRawInput(HRAWINPUT(l));
+            return DefWindowProcW(h, m, w, l);  // frees the input
         case WM_TRAY:
             if ((LOWORD(l) == WM_CONTEXTMENU || LOWORD(l) == NIN_SELECT) && !inMenu_) {
                 inMenu_ = true;
@@ -836,6 +868,9 @@ private:
     FILE* log_ = nullptr;
     std::mutex logMutex_;
     bool closed_ = false, inMenu_ = false;
+    HotkeyWatch rawHotkey_;
+    bool pressed_ = false;
+    LONG pressedAt_ = 0;
 
     Config cfg_;
     fs::file_time_type configTime_{};
