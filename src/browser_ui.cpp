@@ -54,6 +54,20 @@ static std::string megabytes(int64_t bytes) {
     return buf;
 }
 
+// What a small export came out as, and what fitting it took.
+static std::string encodeDetails(const TrimResult& r) {
+    char buf[96];
+    snprintf(buf, sizeof buf, "%dx%d at %.4g fps  \xC2\xB7  %.2f Mbps %s", r.width, r.height, r.fps, double(r.videoRate) / 1e6,
+             r.av1 ? "AV1" : "H.264");
+    std::string text = buf;
+    if (r.retries) {
+        snprintf(buf, sizeof buf, "  \xC2\xB7  %d %s, target cut from %.2f to %.2f Mbps", r.retries, r.retries == 1 ? "retry" : "retries",
+                 double(r.firstTarget) / 1e6, double(r.lastTarget) / 1e6);
+        text += buf;
+    } else text += "  \xC2\xB7  no retries";
+    return text;
+}
+
 // Puts the file itself on the clipboard, as Explorer's Copy does.
 static bool copyFile(HWND owner, const fs::path& file) {
     const std::wstring& p = file.native();
@@ -942,7 +956,10 @@ private:
             if (ImGui::Button("Open folder") && !showInFolder(exported_)) note_ = "The folder can't be opened";
             ImGui::SameLine();
             ImGui::Text("%s  \xC2\xB7  %s  \xC2\xB7  %s", utf8(exported_.filename()).c_str(), clock(result_.seconds).c_str(), megabytes(result_.bytes).c_str());
-            if (!note_.empty()) ImGui::TextDisabled("%s", note_.c_str());
+            // One line for both, as there is only room for one. The note goes first so it is never cut off.
+            std::string detail = note_;
+            if (smallExport_) detail += (detail.empty() ? "" : "  \xC2\xB7  ") + encodeDetails(result_);
+            if (!detail.empty()) ImGui::TextDisabled("%s", detail.c_str());
         } else if (!note_.empty()) {
             ImGui::TextDisabled("%s", note_.c_str());
         }

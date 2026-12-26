@@ -252,6 +252,7 @@ TrimResult exportSized(const TrimJob& job, int64_t limit, std::atomic<float>& pr
     const double room = double(limit - rest) * 8 / seconds;
 
     // Written under a temporary name, so a file called .mp4 is always complete.
+    TrimResult result{start, seconds};
     fs::path part = job.to;
     part += L".part";
     try {
@@ -281,10 +282,21 @@ TrimResult exportSized(const TrimJob& job, int64_t limit, std::atomic<float>& pr
                     }
                 }
             };
+            result.retries = tries;
+            result.lastTarget = int64_t(rate);
+            if (tries == 0) result.firstTarget = result.lastTarget;
+            int64_t videoBytes = 0;
             video.run(
                 2, int64_t(rate), stats,
-                [&](const AVCodecContext* c) { mux = std::make_unique<Muxer>(utf8(part.native()), c, info, true); },
+                [&](const AVCodecContext* c) {
+                    result.width = c->width;
+                    result.height = c->height;
+                    result.fps = av_q2d(c->framerate);
+                    result.av1 = c->codec_id == AV_CODEC_ID_AV1;
+                    mux = std::make_unique<Muxer>(utf8(part.native()), c, info, true);
+                },
                 [&](const AVPacket* p) {
+                    videoBytes += p->size;
                     writeAudio(double(p->dts) * tick);
                     mux->write(p, 0);
                 },
@@ -292,6 +304,7 @@ TrimResult exportSized(const TrimJob& job, int64_t limit, std::atomic<float>& pr
             writeAudio(seconds);
             mux->finish();
             mux.reset();
+            result.videoRate = std::llround(double(videoBytes) * 8 / seconds);
             const int64_t size = int64_t(fs::file_size(part));
             if (size <= limit) break;
             if (tries == 4) throw std::runtime_error("it won't fit in this size; trim it first");
@@ -305,5 +318,6 @@ TrimResult exportSized(const TrimJob& job, int64_t limit, std::atomic<float>& pr
         throw;
     }
     progress = 1;
-    return {start, seconds, int64_t(fs::file_size(job.to))};
+    result.bytes = int64_t(fs::file_size(job.to));
+    return result;
 }

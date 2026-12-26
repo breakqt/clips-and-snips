@@ -33,6 +33,13 @@ ExportAudio loadAudio(MediaFile& clip, const std::vector<int>& streams, double s
 struct TrimResult {
     double start = 0, seconds = 0;
     int64_t bytes = 0;
+    // Sized exports only, from the encoder and the packets it wrote.
+    int width = 0, height = 0;
+    double fps = 0;
+    int64_t videoRate = 0;  // measured, without the sound
+    bool av1 = false;
+    int retries = 0;  // encodes that came out over the limit
+    int64_t firstTarget = 0, lastTarget = 0;  // bit rates asked for; they differ after a retry
 };
 
 // Copies the video untouched. The unmuted tracks become one, which is only

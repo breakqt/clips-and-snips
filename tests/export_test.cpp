@@ -312,6 +312,13 @@ int wmain(int argc, wchar_t** argv) {
             if (std::abs(counted / bits - 1) >= 0.01) printf("av1 %d: %.0f bits counted, %.0f in the file\n", av1, counted, bits);
             CHECK(std::abs(counted / bits - 1) < 0.01);
             CHECK(t.video.size() == 84 && t.audio.size() == 1);
+            const MediaFile file(to);
+            const AVCodecParameters* made = file.video()->codecpar;
+            CHECK(r.width == made->width && r.height == made->height && r.av1 == av1);
+            CHECK(std::abs(r.fps - 30) < 0.001 && std::abs(double(r.videoRate) * r.seconds / bits - 1) < 0.01);
+            CHECK(r.retries ? r.lastTarget < r.firstTarget : r.lastTarget == r.firstTarget);
+            printf("av1 %d, limit %lld: %dx%d, %lld bps, %d retries, target %lld to %lld\n", av1, limit, r.width, r.height, r.videoRate,
+                   r.retries, r.firstTarget, r.lastTarget);
             CHECK(std::abs(*std::min_element(t.videoTimes.begin(), t.videoTimes.end())) < 0.001);
             CHECK(std::abs(level(t.audio[0], 500, 0.35, 1.25) - 0.3) < 0.03 && std::abs(level(t.audio[0], 2000, 1.35, 2.25) - 0.3) < 0.03);
             CHECK(level(t.audio[0], 500, 1.35, 2.25) < 0.01 && level(t.audio[0], 2000, 0.35, 1.25) < 0.01);
