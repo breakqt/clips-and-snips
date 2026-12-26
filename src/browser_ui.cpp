@@ -464,6 +464,8 @@ private:
     void open(const std::wstring& file) {
         close();
         problem_.clear();
+        exported_.clear();
+        note_.clear();
         selected_ = file;
         try {
             player_ = std::make_unique<Player>(dev_.get(), library_.root() / file, [h = wnd_] { PostMessageW(h, WM_WAKE, 0, 0); });
@@ -573,6 +575,7 @@ private:
                 PostMessageW(h, WM_WAKE, 0, 0);
             });
             exportTo_ = job.to;
+            exportFrom_ = selected_;
         } catch (const std::exception& e) {
             exporting_ = false;
             normalPriority();
@@ -585,8 +588,12 @@ private:
         exportThread_.join();
         exporting_ = false;
         normalPriority();
-        if (exportError_.empty()) exported_ = exportTo_;
-        else if (!cancel_) problem_ = "Export failed: " + exportError_;
+        // Another clip may be open by now. Copy and Open folder are only for the open clip's own export.
+        const bool own = selected_ == exportFrom_;
+        if (!exportError_.empty()) {
+            if (!cancel_) problem_ = "Export " + (own ? "" : "of " + utf8(fs::path(exportFrom_).stem()) + " ") + "failed: " + exportError_;
+        } else if (own) exported_ = exportTo_;
+        else note_ = "Exported " + utf8(exportTo_.filename());
     }
 
     static void normalPriority() {
@@ -924,6 +931,8 @@ private:
             ImGui::SameLine();
             ImGui::Text("%s  \xC2\xB7  %s  \xC2\xB7  %s", utf8(exported_.filename()).c_str(), clock(result_.seconds).c_str(), megabytes(result_.bytes).c_str());
             if (!note_.empty()) ImGui::TextDisabled("%s", note_.c_str());
+        } else if (!note_.empty()) {
+            ImGui::TextDisabled("%s", note_.c_str());
         }
         if (exported_.empty() || exporting_)
             ImGui::TextDisabled("Space play   I / O trim   Left / Right 1 s   , / . one frame   S star   Esc close");
@@ -1014,6 +1023,7 @@ private:
     int64_t limitBytes_;
     TrimResult result_;        // these two belong to the export until exportDone_
     std::string exportError_;
+    std::wstring exportFrom_;  // the clip being exported, as in selected_
     fs::path exportTo_, exported_;
 };
 
