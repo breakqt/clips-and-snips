@@ -3,7 +3,7 @@
 ## Context
 You want a small, local-only replay clipper: a RAM-only buffer, a save hotkey, separate game and mic tracks, per-game folders, quick trimming, and an export under 20 MB with readable text. It must run on any PC, whatever the GPU vendor, monitor or drive letter. The project folder is empty, so this is a fresh build.
 
-**Status:** M0 is done: the fps cost passed in Diablo IV. M4 and M6 are done. M7 is still open. True exclusive fullscreen is still unproven. OpenGL games are untested but optional.
+**Status:** M0 is done: the fps cost passed in Diablo IV. M4, M6 and M7 are done. True exclusive fullscreen is still unproven. OpenGL games are untested but optional.
 
 ## Decision: native WGC + hardware encoding, not libobs
 
@@ -116,15 +116,19 @@ Each is one session, one commit, and one test you can do yourself.
   - Discord inline playback: pass.
 
   The cap went up to 20 MB afterwards, which makes a busy 60 s clip 1080p30 in AV1 (900p30 in H.264). Not yet judged by eye.
-- [ ] **M7: Hardening + portable zip.** HDR-to-SDR, resolution changes, alt-tab, sleep/wake, laptops with two GPUs, Windows 10, and drawing the Windows mouse pointer in DDA recordings.
+- [x] **M7: Hardening + portable zip.** HDR-to-SDR, resolution changes, alt-tab, sleep/wake, laptops with two GPUs, Windows 10, and drawing the Windows mouse pointer in DDA recordings.
   *Pass:* runs from a different folder and drive with nothing else needed. A clean second PC is an optional check.
-  *Built 2026-12-25, waiting for your test:*
+  *Built 2026-12-25:*
   - *HDR:* on an HDR monitor both backends capture in Windows' linear format and a shader converts it. SDR white lands at 243 of 255, to leave room for highlights. Switching HDR on or off is noticed within a second.
   - *Pointer:* drawn into DDA recordings, including pointers that invert what is under them.
   - *Interruptions:* sleep, a GPU driver reset, or moving to a monitor on another GPU ends the recording and starts a new one, so the buffer starts empty. Before, hours of sleep would have ended up in the next clip as silence and a frozen picture.
-  - *Zip:* `cmake --build build --config Release --target portable` makes `portable/Clipper-portable.zip` in the build folder, 53 MB (136 MB unpacked). Rebuilt 2026-12-25 with the Raw Input hotkey (`76090a7`).
+  - *Zip:* `cmake --build build --config Release --target portable` makes `portable/Clipper-portable.zip` in the build folder, 53 MB (136 MB unpacked). Rebuilt 2026-12-26 with 70% AV1 bitrate (`3ba424b`) and the 20 MB export cap (`4ea72c5`). It holds no `config.json`: the app writes one on first run, with `exportLimitMB` at 20.
   - *Tests:* `picture_test` covers the pointer, HDR conversion, resolution changes with letterboxing, and the sleep check, on GPU textures without a window. The unpacked DLLs load from another drive with only System32 on the PATH.
-  - *Not tested:* a real HDR monitor, the pointer in a real fullscreen game, real sleep and driver resets, two GPUs, and Windows 10. Optional, untested: a clean second PC. Game-only audio needs Windows 10 build 20348 or later; on older versions that track is silent.
+  - *Not tested:* a real HDR monitor, real driver resets, two GPUs, and Windows 10. Optional, untested: a clean second PC. Game-only audio needs Windows 10 build 20348 or later; on older versions that track is silent.
+  *Passed live, recorded 2026-12-26:*
+  - Windows cursor in fullscreen, no trailing: pass.
+  - Resolution change mid-session: pass.
+  - Recovery after sleep and wake: pass.
 
 Files for M1: `CMakeLists.txt`, `src/main.cpp`, `src/capture_wgc.*`, `src/capture_dda.*`, `src/capture_switch.*`, `src/converter.*`, `src/encoder.*`, `src/muxer.*`. M3 added `src/audio_*`. M4 added `src/tray.cpp`, `game_detect`, `clip_library`, `config`, `chime` and `session` (the recording loop, out of `main.cpp`). M5 added `browser_ui`, `player`, `thumbnails`, `media_file` and `exporter`, and Dear ImGui 1.93.1 in `third_party/imgui`. M6 added `sized_export`. M7 added `displays`, `pointer`, `sleep_watch.h` and `shaders.hlsl`.
 
