@@ -638,14 +638,26 @@ private:
         const SIZE s = player_->size();
         const auto p = planSized(s.cx, s.cy, player_->frameRate(), player_->videoRate(in_, out_), out_ - in_, limitBytes_, av1_);
         if (!p) return "Too long to fit in " + limitText() + ". Trim it first.";
-        char buf[160];
-        snprintf(buf, sizeof buf, "%s: exactly %s to %s, %dx%d at %.0f fps, %.1f Mbps. %s", limitText().c_str(), clock(in_).c_str(),
-                 clock(out_).c_str(), p->width, p->height, double(p->fps) / p->every, double(p->videoRate) / 1e6,
+        // What the export gives up shows as "from -> to"; anything kept is just the value.
+        char size[64], rate[32], buf[256];
+        if (p->width < s.cx || p->height < s.cy) snprintf(size, sizeof size, "%ldx%ld -> %dx%d", s.cx, s.cy, p->width, p->height);
+        else snprintf(size, sizeof size, "%dx%d", p->width, p->height);
+        if (p->every > 1) snprintf(rate, sizeof rate, "%d -> %.0f fps", p->fps, double(p->fps) / p->every);
+        else snprintf(rate, sizeof rate, "%d fps", p->fps);
+        snprintf(buf, sizeof buf, "%s: exactly %s to %s, %s at %s, %.1f Mbps. %s", limitText().c_str(), clock(in_).c_str(),
+                 clock(out_).c_str(), size, rate, double(p->videoRate) / 1e6,
                  p->quality >= 1.8    ? "Should look sharp."
                  : p->quality >= 1.25 ? "Fast motion will soften a little."
                  : p->quality >= 0.7  ? "Fast motion will look soft."
                                       : "Will look poor; a shorter trim helps.");
         return buf;
+    }
+
+    // Room for the longest forecast at this width, so the picture and buttons stay put while the trim is dragged.
+    float forecastHeight() const {
+        const std::string longest = limitText() + ": exactly 00:00.0 to 00:00.0, 0000x0000 -> 0000x0000 at 000 -> 00 fps, 00.0 Mbps. "
+                                                  "Will look poor; a shorter trim helps.";
+        return ImGui::CalcTextSize(longest.c_str(), nullptr, false, ImGui::GetContentRegionAvail().x).y + ImGui::GetStyle().ItemSpacing.y;
     }
 
     // ---- drawing
@@ -855,7 +867,7 @@ private:
 
         // Everything below the picture has a fixed height; the picture gets the rest.
         const float rowH = ImGui::GetFrameHeightWithSpacing();
-        const float below = 46 * scale_ + rowH * 5 + ImGui::GetTextLineHeightWithSpacing() * 3;
+        const float below = 46 * scale_ + rowH * 5 + ImGui::GetTextLineHeightWithSpacing() * 2 + forecastHeight();
         const bool sound = !player_->tracks().empty();
         const float mixer = sound ? mixerWidth() + ImGui::GetStyle().ItemSpacing.x : 0;
         const ImVec2 room{ImGui::GetContentRegionAvail().x - mixer, std::max(80 * scale_, ImGui::GetContentRegionAvail().y - below)};
@@ -918,7 +930,9 @@ private:
             text += buf;
         }
         ImGui::TextDisabled("%s", text.c_str());
-        ImGui::TextDisabled("%s", smallForecast().c_str());
+        const float afterForecast = ImGui::GetCursorPosY() + forecastHeight();
+        ImGui::TextWrapped("%s", smallForecast().c_str());
+        ImGui::SetCursorPosY(std::max(ImGui::GetCursorPosY(), afterForecast));
 
         ImGui::BeginDisabled(exporting_);
         ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(176, 44, 44, 255));
