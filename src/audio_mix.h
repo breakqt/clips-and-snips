@@ -15,6 +15,7 @@ inline float soften(float x) {
 struct MixInput {
     const AVCodecContext* codec;
     std::vector<FfPtr<AVPacket>> packets;  // timestamps in 48 kHz ticks
+    float gain = 1;
 };
 
 struct MixedAudio {

@@ -5,6 +5,7 @@
 #include "../src/config.h"
 #include "../src/game_detect.h"
 #include "../src/recorder_link.h"
+#include "../src/recycle.h"
 #include "../src/startup.h"
 #include "../src/text.h"
 #include <algorithm>
@@ -312,7 +313,19 @@ static void icons() {
 }
 
 // With paths: only prints which game each is, going by what is installed here.
+// With --recycle and a file: moves it to the Recycle Bin.
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 3 && argv[1] == std::wstring(L"--recycle")) {
+        winrt::init_apartment(winrt::apartment_type::single_threaded);
+        try {
+            recycle(argv[2]);
+            puts("in the Recycle Bin");
+            return 0;
+        } catch (const std::exception& e) {
+            printf("not recycled: %s\n", e.what());
+            return 1;
+        }
+    }
     if (argc > 1) {
         GameDetector d;
         d.scan();

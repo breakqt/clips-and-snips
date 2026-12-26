@@ -234,11 +234,11 @@ TrimResult exportSized(const TrimJob& job, int64_t limit, std::atomic<float>& pr
     video.run(1, plan->videoRate, stats, {}, {}, [&](float p) { progress = p * 0.3f; });
     const double start = video.start(), seconds = double(video.frames()) * plan->every / plan->fps;
 
-    ExportAudio audio = loadAudio(sound, wantedAudio(sound, job.muted), start, job.out);
+    ExportAudio audio = loadAudio(sound, wantedAudio(sound, job.muted), start, job.out, job.volume);
     auto& tracks = audio.tracks;
     const AVCodecContext* only = tracks.size() == 1 ? tracks[0].in.codec : nullptr;
     // A lone track in some other format is copied as it is.
-    if (tracks.size() > 1 || (only && only->codec_id == AV_CODEC_ID_AAC && only->sample_rate == 48000 && only->ch_layout.nb_channels == 2)) {
+    if (tracks.size() > 1 || volumeChanged(job, sound) || (only && only->codec_id == AV_CODEC_ID_AAC && only->sample_rate == 48000 && only->ch_layout.nb_channels == 2)) {
         MixedAudio mix = mixAudio(audio.copies(), plan->audioRate);
         const std::string title = tracks.size() > 1 ? kMixTitle : tracks[0].title;
         tracks.clear();

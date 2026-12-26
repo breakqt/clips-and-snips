@@ -61,7 +61,8 @@ add_library(core STATIC
   src/audio_mix.cpp
   src/media_file.cpp
   src/exporter.cpp
-  src/sized_export.cpp)
+  src/sized_export.cpp
+  src/recycle.cpp)
 target_compile_definitions(core PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
 target_compile_options(core PUBLIC $<$<COMPILE_LANGUAGE:CXX>:/W4 /utf-8 /permissive- /EHsc>)
 target_include_directories(core SYSTEM PUBLIC "${FFMPEG_DIR}/include")
@@ -145,7 +146,7 @@ add_test(NAME mix COMMAND mix_test)
 add_executable(picture_test tests/picture_test.cpp)
 target_link_libraries(picture_test PRIVATE core)
 add_test(NAME picture COMMAND picture_test)
-add_executable(export_test tests/export_test.cpp)
+add_executable(export_test tests/export_test.cpp src/thumbnails.cpp)
 target_link_libraries(export_test PRIVATE core)
 add_test(NAME export COMMAND export_test)
 add_executable(encoder_test tests/encoder_test.cpp)

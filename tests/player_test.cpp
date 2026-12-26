@@ -72,6 +72,16 @@ int wmain(int argc, wchar_t** argv) {
         for (auto& t : p.tracks()) CHECK(t.ready > (p.duration() - 0.2) * 48000);
         for (size_t i = 0; i < p.tracks().size(); ++i) printf("track %zu at the middle: %.1f dB\n", i, p.level(int(i), mid));
         CHECK(p.level(-1, mid) == Player::kQuiet);  // all muted
+        p.updatePeaks();
+        for (size_t i = 0; i < p.tracks().size(); ++i) {
+            auto& t = p.tracks()[i];
+            CHECK(std::abs(double(t.peaks.size()) - p.duration() * Player::kPeakRate) < 0.2 * Player::kPeakRate);
+            printf("track %zu peaks at %d of 255\n", i, t.peaks.empty() ? 0 : int(*std::max_element(t.peaks.begin(), t.peaks.end())));
+            const float loud = p.level(int(i), mid);
+            t.volume = 0.5f;
+            CHECK(loud <= Player::kQuiet + 7 || std::abs(p.level(int(i), mid) - loud + 6.02f) < 0.1f);
+            t.volume = 1;
+        }
         for (auto& t : p.tracks()) t.muted = false;
         printf("together: %.1f dB\n", p.level(-1, mid));
         CHECK(p.error().empty());

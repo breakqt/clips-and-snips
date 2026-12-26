@@ -9,6 +9,7 @@
 #include "../src/muxer.h"
 #include "../src/sized_export.h"
 #include "../src/text.h"
+#include "../src/thumbnails.h"
 #include <cmath>
 #include <algorithm>
 #include <cstdio>
@@ -209,6 +210,26 @@ static void plans() {
     CHECK(av1 && av1->height == 1080 && av1->fps / av1->every == 30);  // H.264 gets 900 lines
 }
 
+// A picture for each second, in order, and closing it halfway doesn't wait for the rest.
+static void filmstrip(const fs::path& clip) {
+    com_ptr<ID3D11Device> dev;
+    check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, dev.put(), nullptr, nullptr), "device");
+    Filmstrip strip(dev.get(), clip, [] {});
+    for (const double t = nowSec(); strip.pictures().size() < kSeconds && nowSec() - t < 10;) Sleep(5);
+    const auto all = strip.pictures();
+    CHECK(all.size() == kSeconds);
+    for (size_t i = 0; i < all.size(); ++i) CHECK(std::abs(all[i].at - double(i)) < 0.001 && all[i].image);
+    std::atomic<int> made{0};
+    {
+        Filmstrip cut(dev.get(), clip, [&] {
+            ++made;
+            Sleep(100);
+        });
+        while (!made) Sleep(1);
+    }
+    CHECK(made < kSeconds);
+}
+
 int wmain(int argc, wchar_t** argv) {
     av_log_set_level(AV_LOG_ERROR);
     if (argc == 3) {
@@ -272,6 +293,49 @@ int wmain(int argc, wchar_t** argv) {
         heard(t.audio[0], false, true);
         CHECK(trim({true, true}, false).audio.empty());
 
+        // Volumes: the ready mix no longer fits, so one is made. The separate tracks stay as recorded.
+        const auto trimAt = [&](std::vector<bool> muted, bool separate, std::vector<float> volume) {
+            exportTrim({clip, to, 2.7, 5.5, std::move(muted), separate, std::move(volume)}, progress);
+            Read r = readAll(to);
+            CHECK(r.video.size() == 105 && std::equal(r.video.begin(), r.video.end(), all.video.begin() + 2 * kFps));
+            return r;
+        };
+        const auto levels = [](const std::vector<float>& a, double game, double mic) {
+            CHECK(std::abs(level(a, 500, 1.05, 1.95) - game) < 0.03 && std::abs(level(a, 2000, 2.05, 2.95) - mic) < 0.03);
+        };
+        t = trimAt({false, false}, true, {0.5f, 2});
+        CHECK((t.titles == std::vector<std::string>{"mix", "System audio", "Microphone"}));
+        levels(t.audio.at(0), 0.15, 0.6);
+        levels(t.audio.at(1), 0.3, 0);
+        levels(t.audio.at(2), 0, 0.3);
+        t = trimAt({false, true}, true, {0.5f, 2});
+        CHECK(t.audio.size() == 1 && t.titles[0] == "System audio");
+        levels(t.audio[0], 0.15, 0);
+        // At 100% the sound is copied bit for bit.
+        const auto sound = [&](const fs::path& file, int stream) {
+            MediaFile m(file);
+            m.select({stream});
+            std::vector<std::vector<uint8_t>> out;
+            FfPtr<AVPacket> p(av_packet_alloc());
+            while (m.read(p.get())) {
+                out.emplace_back(p->data, p->data + p->size);
+                av_packet_unref(p.get());
+            }
+            return out;
+        };
+        const auto copied = [&](int from) {
+            const auto a = sound(clip, from), b = sound(to, 1);
+            return !b.empty() && std::search(a.begin(), a.end(), b.begin(), b.end()) != a.end();
+        };
+        trimAt({false, false}, false, {1, 1});
+        CHECK(copied(1));
+        trimAt({false, true}, false, {1, 0.5f});  // the muted track's volume doesn't matter
+        CHECK(copied(2));
+        trimAt({false, true}, false, {0.5f, 1});
+        CHECK(!copied(2));
+
+        filmstrip(clip);
+
         // A clip from before the mix existed: only separate tracks, so it is made here.
         const fs::path old = dir / L"old.mp4";
         {
@@ -324,9 +388,19 @@ int wmain(int argc, wchar_t** argv) {
             CHECK(level(t.audio[0], 500, 1.35, 2.25) < 0.01 && level(t.audio[0], 2000, 0.35, 1.25) < 0.01);
             CHECK(std::abs(firstPixel(to, 50, 50) - (50 + 50 + 81 * 3) % 256) < 12);  // frame 81 is the one at 2.7 s
         }
+        {  // the last one is AV1; its first picture is a keyframe
+            com_ptr<ID3D11Device> dev;
+            check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, dev.put(), nullptr, nullptr), "device");
+            Filmstrip strip(dev.get(), to, [] {});
+            for (const double began = nowSec(); !strip.finished() && nowSec() - began < 10;) Sleep(5);
+            CHECK(strip.finished() && !strip.pictures().empty());
+        }
         exportSized({clip, to, 2.7, 5.5, {true, false}, false}, 400'000, progress, go);
         t = readAll(to);
         CHECK(t.audio.size() == 1 && t.titles[0] == "Microphone" && level(t.audio[0], 500, 0.35, 1.25) < 0.01);
+        exportSized({clip, to, 2.7, 5.5, {false, false}, false, {0.5f, 2}}, 400'000, progress, go);
+        t = readAll(to);
+        CHECK(std::abs(level(t.audio.at(0), 500, 0.35, 1.25) - 0.15) < 0.03 && std::abs(level(t.audio.at(0), 2000, 1.35, 2.25) - 0.6) < 0.03);
         exportSized({clip, to, 2.7, 5.5, {true, true}, false}, 400'000, progress, go);
         CHECK(readAll(to).audio.empty());
         fs::remove(to);

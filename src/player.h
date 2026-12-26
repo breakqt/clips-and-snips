@@ -16,6 +16,8 @@ public:
         std::vector<int16_t> pcm;       // the whole clip, 48 kHz stereo, silence until decoded
         std::atomic<int64_t> ready{0};  // samples decoded so far
         std::atomic<bool> muted{false};
+        std::atomic<float> volume{1};   // 1 = as recorded; exports follow it too
+        std::vector<uint8_t> peaks;     // for the window only: see updatePeaks()
     };
 
     // wake is called from other threads when there is something new to draw.
@@ -26,6 +28,7 @@ public:
     double frameTime() const { return info_.frameTime(); }
     int frameRate() const { return frameRate_; }
     int64_t videoRate(double from, double to) const { return info_.videoRate(from, to); }
+    AVCodecID codec() const { return info_.video()->codecpar->codec_id; }
     const std::vector<double>& keyframes() const { return keyframes_; }
     std::deque<Track>& tracks() { return tracks_; }
 
@@ -35,6 +38,11 @@ public:
     // Peak at t in dBFS, falling 40 dB a second after a loud moment. -1: what is heard, all unmuted tracks together.
     static constexpr float kQuiet = -60;
     float level(int track, double t) const;
+
+    // Brings each track's peaks up to what is decoded: the loudest sample, 255 = full scale,
+    // of every 1/kPeakRate s, without the track's volume.
+    static constexpr int kPeakRate = 200;
+    void updatePeaks();
 
     void play(double stopAt);
     void pause();

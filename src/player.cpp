@@ -397,6 +397,18 @@ void Player::loadAudio() {
         }
         av_packet_unref(pkt.get());
     }
+    wake_();  // for the waveforms
+}
+
+void Player::updatePeaks() {
+    constexpr size_t kBlock = size_t(kRate / kPeakRate) * 2;
+    for (auto& t : tracks_)
+        for (size_t n = size_t(t.ready.load()) * 2 / kBlock; t.peaks.size() < n;) {
+            int peak = 0;
+            const int16_t* s = &t.pcm[t.peaks.size() * kBlock];
+            for (size_t i = 0; i < kBlock; ++i) peak = std::max(peak, std::abs(int(s[i])));
+            t.peaks.push_back(uint8_t(std::min(peak / 128, 255)));
+        }
 }
 
 namespace {
@@ -437,7 +449,8 @@ float Player::level(int track, double t) const {
                 float sum = 0;
                 for (size_t n = 0; n < tracks_.size(); ++n) {
                     const Track& k = tracks_[n];
-                    if ((track < 0 ? !k.muted : int(n) == track) && i < k.ready) sum += float(k.pcm[size_t(i) * 2 + c]) / 32768.f;
+                    if ((track < 0 ? !k.muted : int(n) == track) && i < k.ready)
+                        sum += float(k.pcm[size_t(i) * 2 + c]) / 32768.f * k.volume;
                 }
                 peak = std::max(peak, std::abs(track < 0 ? soften(sum) : sum));
             }
@@ -473,8 +486,9 @@ void Player::audioLoop() {
             for (auto& t : tracks_) {
                 if (t.muted) continue;
                 const int64_t end = std::min({t.ready.load(), stop, written + n});
+                const float volume = t.volume / 32768.f;
                 for (int64_t i = written; i < end; ++i)
-                    for (int c = 0; c < 2; ++c) d[(i - written) * 2 + c] += float(t.pcm[size_t(i) * 2 + c]) / 32768.f;
+                    for (int c = 0; c < 2; ++c) d[(i - written) * 2 + c] += float(t.pcm[size_t(i) * 2 + c]) * volume;
             }
             const float gain = gain_;
             for (size_t i = 0; i < size_t(n) * 2; ++i) d[i] = soften(d[i]) * gain;

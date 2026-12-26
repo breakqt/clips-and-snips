@@ -22,7 +22,7 @@ static void addTrack(const MixInput& t, int64_t start, std::vector<float> (&sum)
                 const auto* s = reinterpret_cast<const float*>(f->data[c]);
                 for (int i = 0; i < f->nb_samples; ++i) {
                     const int64_t at = f->pts - start + i;
-                    if (at >= 0 && at < int64_t(sum[c].size())) sum[c][size_t(at)] += s[i];
+                    if (at >= 0 && at < int64_t(sum[c].size())) sum[c][size_t(at)] += s[i] * t.gain;
                 }
             }
         }

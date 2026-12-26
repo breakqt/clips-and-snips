@@ -153,6 +153,9 @@ Agreed 2026-12-26, from your mockup. `config.json` stays as the storage; the win
   A pause cuts the time out of picture and sound alike. The buffer is kept, saving still works, and a clip goes straight from before the pause to after it. The tray and the window show "paused".
   The Sound card has a volume (0 to 200%) and a level meter for the PC's sound and the microphone. The volume is recorded into the clip, applies within a second and doesn't start the buffer over. Above 100%, loud parts are softened instead of clipped. The meters show the level after the volume, about 20 times a second, through the same shared memory that the window can only read.
   Release builds and all 7 headless tests pass, now including the new settings, the startup entry (under a test key), levels in the shared memory, volume, and pausing a track without a sound device. Not tested, as no window was opened: how the cards look, a real sign-in, pausing with a real game, and the sliders and meters with real sound.
+- [x] **P7: Studio editor.** The Editor tab as a clip list, preview, trim / sound / export column and a full-width timeline.
+  *Built 2026-12-26:* the filmstrip decodes one keyframe a second (at most 300 a clip) on its own thread and stops when the clip changes. The waveforms come from the sound the player already holds. Each track has a volume (0 to 200%) for the preview and both exports; at 100% a lossless export still copies the sound, otherwise it is encoded again, and separate tracks stay as recorded. Deleting asks first, goes to the Recycle Bin and refuses where there is none. "Save as" picks the name and folder. There is no hotkey marker, because a clip always ends at the press.
+  Not tested, as no window was opened: how any of it looks, and every control.
 
 Where it differs from the mockup:
 - *Audio:* a System / Game only / Off picker plus the microphone, not three tracks. Recording both would double the game's sound.

@@ -39,3 +39,31 @@ private:
     std::atomic<bool> quit_{false};
     std::thread thread_;
 };
+
+// Small pictures along one clip, a second apart or more, made on its own thread.
+// Destroying it stops that within a picture.
+class Filmstrip {
+public:
+    static constexpr int kHeight = 90, kMost = 300;  // a long clip gets fewer pictures a second
+    struct Picture {
+        double at = 0;  // seconds
+        com_ptr<ID3D11ShaderResourceView> image;
+    };
+
+    Filmstrip(ID3D11Device* dev, std::filesystem::path file, std::function<void()> wake);
+    ~Filmstrip();
+    std::vector<Picture> pictures();  // those made so far, in order
+    bool finished() const { return finished_; }
+
+private:
+    void load();
+
+    com_ptr<ID3D11Device> dev_;
+    std::filesystem::path file_;
+    std::function<void()> wake_;
+    std::mutex m_;
+    std::vector<Picture> done_;
+    std::atomic<bool> finished_{false};
+    std::atomic<bool> quit_{false};
+    std::thread thread_;
+};

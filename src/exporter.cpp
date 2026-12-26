@@ -26,13 +26,20 @@ std::vector<int> wantedAudio(const MediaFile& clip, const std::vector<bool>& mut
     return out;
 }
 
+bool volumeChanged(const TrimJob& job, const MediaFile& clip) {
+    for (size_t i = 0; i < std::min(job.volume.size(), clip.audio().size()); ++i)
+        if (job.volume[i] != 1 && (i >= job.muted.size() || !job.muted[i])) return true;
+    return false;
+}
+
 std::vector<MixInput> ExportAudio::copies() const {
     std::vector<MixInput> out;
     for (const auto& t : tracks) {
         const AVCodecContext* c = t.in.codec;
         if (c->codec_id != AV_CODEC_ID_AAC || c->sample_rate != 48000 || c->ch_layout.nb_channels != 2)
-            throw std::runtime_error("these audio tracks can't be mixed; mute all but one");
-        out.push_back({c, {}});
+            throw std::runtime_error(tracks.size() == 1 ? "the volume of this audio track can't be changed; set it to 100%"
+                                                        : "these audio tracks can't be mixed; mute all but one");
+        out.push_back({c, {}, t.in.gain});
         for (const auto& p : t.in.packets) {
             out.back().packets.emplace_back(av_packet_clone(p.get()));
             if (!out.back().packets.back()) throw std::bad_alloc();
@@ -41,14 +48,18 @@ std::vector<MixInput> ExportAudio::copies() const {
     return out;
 }
 
-ExportAudio loadAudio(MediaFile& clip, const std::vector<int>& streams, double start, double end) {
+ExportAudio loadAudio(MediaFile& clip, const std::vector<int>& streams, double start, double end, const std::vector<float>& volume) {
     ExportAudio out;
     for (const int s : streams) {
         out.codecs.push_back(describe(clip.stream(s)));
         std::string title = kMixTitle;
-        for (const auto& a : clip.audio())
-            if (a.stream == s) title = a.title;
-        out.tracks.push_back({{out.codecs.back().get(), {}}, title});
+        float gain = 1;
+        for (size_t i = 0; i < clip.audio().size(); ++i)
+            if (clip.audio()[i].stream == s) {
+                title = clip.audio()[i].title;
+                if (i < volume.size()) gain = volume[i];
+            }
+        out.tracks.push_back({{out.codecs.back().get(), {}, gain}, title});
     }
     if (streams.empty()) return out;
     clip.select(streams);
@@ -75,8 +86,8 @@ ExportAudio loadAudio(MediaFile& clip, const std::vector<int>& streams, double s
 TrimResult exportTrim(const TrimJob& job, std::atomic<float>& progress) {
     MediaFile src(job.from), sound(job.from);
     const std::vector<int> wanted = wantedAudio(src, job.muted);
-    const bool several = wanted.size() > 1;
-    const bool readyMix = several && src.mix() >= 0 && wanted.size() == src.audio().size();
+    const bool several = wanted.size() > 1, louder = volumeChanged(job, src);  // or quieter
+    const bool readyMix = several && !louder && src.mix() >= 0 && wanted.size() == src.audio().size();
 
     FfPtr<AVPacket> pkt(av_packet_alloc());
     if (!pkt) throw std::bad_alloc();
@@ -98,18 +109,19 @@ TrimResult exportTrim(const TrimJob& job, std::atomic<float>& progress) {
     std::vector<int> streams = wanted;
     if (readyMix) streams.insert(streams.begin(), src.mix());
     if (readyMix && !job.separate) streams.resize(1);
-    ExportAudio audio = loadAudio(sound, streams, start, job.out);
+    ExportAudio audio = loadAudio(sound, streams, start, job.out, job.volume);
     auto& codecs = audio.codecs;
     auto& tracks = audio.tracks;
-    if (several && !readyMix) {
+    if ((several && !readyMix) || louder) {
         const std::vector<MixInput> in = audio.copies();
         // The mix takes the highest bitrate of its inputs. A file only tells the average,
         // which is next to nothing for a mostly silent track.
         codecs[0]->bit_rate = std::max<int64_t>(codecs[0]->bit_rate, 192'000);
         MixedAudio mix = mixAudio(in);
         codecs.push_back(std::move(mix.codec));
-        if (!job.separate) tracks.clear();
-        tracks.insert(tracks.begin(), ExportTrack{{codecs.back().get(), std::move(mix.packets)}, kMixTitle});
+        const std::string title = several ? kMixTitle : tracks[0].title;
+        if (!job.separate || !several) tracks.clear();
+        tracks.insert(tracks.begin(), ExportTrack{{codecs.back().get(), std::move(mix.packets)}, title});
     }
 
     // Written under a temporary name, so a file called .mp4 is always complete.
