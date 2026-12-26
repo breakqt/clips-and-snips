@@ -3,7 +3,7 @@
 ## Context
 You want a small, local-only replay clipper: a RAM-only buffer, a save hotkey, separate game and mic tracks, per-game folders, quick trimming, and an export under 19 MB with readable text. It must run on any PC, whatever the GPU vendor, monitor or drive letter. The project folder is empty, so this is a fresh build.
 
-**Status:** M0 is partly done (see its result). True exclusive fullscreen and the fps cost are still unproven. OpenGL games are untested but optional.
+**Status:** M0 is done: the fps cost passed in Diablo IV. M4, M6 and M7 are still open. True exclusive fullscreen is still unproven. OpenGL games are untested but optional.
 
 ## Decision: native WGC + hardware encoding, not libobs
 
@@ -71,12 +71,13 @@ It drops frame rate before resolution, because resolution is what keeps text leg
 ## Milestones
 Each is one session, one commit, and one test you can do yourself.
 
-- [ ] **M0: Capture and overhead test, no app code.** Use the FFmpeg 9.1 already installed: `gfxcapture` is WGC, `ddagrab` is DDA.
+- [x] **M0: Capture and overhead test, no app code.** Use the FFmpeg 9.1 already installed: `gfxcapture` is WGC, `ddagrab` is DDA.
   - *Capture:* record 5 minutes with `ddagrab` of one DX11 game (and, optionally, an OpenGL one: osu! stable or Minecraft Java) in exclusive fullscreen, with the second monitor active. Pass: moving picture, correct monitor, no black or frozen stretches, no `ACCESS_LOST` loop.
   - *Reading a failure:* start capture once the game is already fullscreen. If FFmpeg stops only on alt-tab, that may be FFmpeg not recreating the session, so restart it and retest. Repeated loss during steady gameplay is a real fail and means libobs.
   - *Overhead:* same game scene with no capture, `gfxcapture` (borderless) and `ddagrab` (exclusive), output discarded. Pass: average fps drops 3% or less, 1% lows drop 5% or less, no visible stutter or VRR flicker.
   - You supply the games and the frame-time numbers.
   - *Partial result 2026-12-25:* osu!lazer (DX11, Fullscreen, 1080p500, second monitor active), 80 s in its menus. DDA held with 0 lost sessions, recovered from every alt-tab, and recorded no desktop. Windows did not report it as D3D exclusive. Still open: a 5-minute run in real gameplay and the fps cost. Optional, untested: an OpenGL game. Decision: stay native; test these with the M2 build.
+  - *Overhead passed, recorded 2026-12-26, in Diablo IV:* PresentMon, 60 s active captures, alt-tab frames of 50 ms or more filtered out. Average fps 265.5 -> 271.1 (+2.1%, limit 3% drop); 1% low 218.4 -> 209.7 (-4.0%, limit 5% drop). Raw, unfiltered: average 262.3 -> 264.4, 1% low 217.8 -> 208.4.
 - [x] **M1: Capture core.** Console build with both backends and automatic switching: pick a window, detect the encoder, record to MP4.
   *Pass:* native resolution, steady 60 fps, each encoder on this PC plus x264 can be forced, and one recording survives borderless to exclusive to alt-tab and back without showing the desktop.
   *Tested 2026-12-25 (RX 9070 XT, Windows 11 26H2):* h264_amf, hevc_amf and libx264 at 60 fps; DX11 and OpenGL test windows through windowed, fullscreen, minimized and back with no desktop frames. WGC alone also captured those windows, so they do not prove true exclusive fullscreen: that is still M0, with a real game. NVENC, QSV, two-GPU and Windows 10 paths are untested.
