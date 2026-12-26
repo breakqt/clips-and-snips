@@ -66,6 +66,8 @@ It drops frame rate before resolution, because resolution is what keeps text leg
 
 **AV1 option** (checkbox beside the export button, or `"exportCodec": "av1"` in `config.json`; H.264 stays the default): two-pass SVT-AV1 preset 6. On a 21 s League clip at the same size, VMAF was 93.3 against 89.9 for x264, and 90.9 with 30% fewer bits. A busy 60 s clip gets 900p30 instead of 720p30. Not tested: the checkbox on screen and playback in Discord.
 
+**AV1 recording** (`"recordCodec": "av1"` in `config.json`; H.264 stays the default, because old devices can't play AV1): the game GPU's own AV1 encoder is test-encoded first, and if it fails the usual order applies (`h264_amf` on AMD). A name in `encoder` overrides it. Bitrate and buffer size are the same as for H.264. `encoder_test` runs both codecs at 1080p60 on the RX 9070 XT through the replay buffer, clip saver and lossless trim, without a window: a keyframe exactly every second, every picture decodes, and the trimmed video is bit-identical. Not tested: a real game, cost in fps, picture quality against H.264, other resolutions, and NVENC, QSV and older AMD GPUs.
+
 ## Milestones
 Each is one session, one commit, and one test you can do yourself.
 

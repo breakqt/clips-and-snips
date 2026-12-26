@@ -32,6 +32,7 @@ std::vector<Encoder::Candidate> Encoder::candidates(ID3D11Device* dev, const Enc
     // H.264 hardware encoders stop at 4096 pixels wide.
     const std::string base = cfg.width > 4096 || cfg.height > 4096 ? "hevc_" : "h264_";
     std::vector<Candidate> out;
+    if (mine && !cfg.prefer.empty()) out.push_back({cfg.prefer + "_" + mine, true});
     if (mine) out.push_back({base + mine, true});
 
     com_ptr<IDXGIFactory1> factory;

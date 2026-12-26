@@ -18,6 +18,7 @@ struct Config {
     int fps = 60;
     double bitrateMbps = 0;  // 0 = pick from the picture size
     std::wstring encoder;    // empty = detect
+    std::wstring recordCodec = L"h264";  // or av1: sharper, falls back to h264 if the GPU can't
     std::wstring capture = L"auto";
     std::wstring audio = L"system";
     std::wstring microphone = L"default";

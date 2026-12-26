@@ -9,6 +9,7 @@ struct EncoderConfig {
     int width = 0, height = 0, fps = 60;
     int64_t bitrate = 0;  // 0 = pick from size and fps
     std::string force;    // e.g. "libx264"; empty = auto-detect
+    std::string prefer;   // e.g. "av1": tried first on the game's GPU, then the usual order
 };
 
 class Encoder {

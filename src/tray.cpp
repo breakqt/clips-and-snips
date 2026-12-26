@@ -416,6 +416,7 @@ private:
         opt.video.fps = cfg_.fps;
         opt.video.bitrate = int64_t(cfg_.bitrateMbps * 1e6);
         opt.video.force = utf8(cfg_.encoder);
+        if (cfg_.recordCodec == L"av1") opt.video.prefer = "av1";
         opt.capture = cfg_.capture == L"wgc" ? CaptureMode::Wgc : cfg_.capture == L"dda" ? CaptureMode::Dda : CaptureMode::Auto;
         opt.audio = cfg_.audio;
         opt.mic = cfg_.microphone;

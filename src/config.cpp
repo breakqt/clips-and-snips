@@ -58,6 +58,7 @@ Config Config::parse(const std::string& json) {
     read(o, L"fps", c.fps, 1, 240);
     read(o, L"bitrateMbps", c.bitrateMbps, 0, 500);
     read(o, L"encoder", c.encoder);
+    read(o, L"recordCodec", c.recordCodec);
     read(o, L"capture", c.capture);
     read(o, L"audio", c.audio);
     read(o, L"microphone", c.microphone);
@@ -69,6 +70,7 @@ Config Config::parse(const std::string& json) {
     Hotkey::parse(c.hotkey);
     oneOf(L"capture", c.capture, {L"auto", L"wgc", L"dda"});
     oneOf(L"audio", c.audio, {L"system", L"game", L"none"});
+    oneOf(L"recordCodec", c.recordCodec, {L"h264", L"av1"});
     oneOf(L"exportCodec", c.exportCodec, {L"h264", L"av1"});
     if (c.microphone.empty()) throw std::runtime_error("microphone needs a name, default or none");
     if (const auto apps = find(o, L"apps", JsonValueType::Array, "a list in [ ]")) {
@@ -100,6 +102,7 @@ std::string Config::json() const {
     s += "  \"fps\": " + num(fps) + ",\n";
     s += "  \"bitrateMbps\": " + num(bitrateMbps) + ",\n";
     s += "  \"encoder\": " + jsonText(encoder) + ",\n";
+    s += "  \"recordCodec\": " + jsonText(recordCodec) + ",\n";
     s += "  \"capture\": " + jsonText(capture) + ",\n";
     s += "  \"audio\": " + jsonText(audio) + ",\n";
     s += "  \"microphone\": " + jsonText(microphone) + ",\n";
@@ -139,5 +142,5 @@ void Config::removeRule(const std::wstring& exe) {
 
 bool Config::recordsLike(const Config& o) const {
     return bufferSeconds == o.bufferSeconds && fps == o.fps && bitrateMbps == o.bitrateMbps && encoder == o.encoder &&
-           capture == o.capture && audio == o.audio && microphone == o.microphone;
+           recordCodec == o.recordCodec && capture == o.capture && audio == o.audio && microphone == o.microphone;
 }

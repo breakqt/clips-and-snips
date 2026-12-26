@@ -38,6 +38,7 @@ static void usage() {
          "  --size WxH       default: the window's own size\n"
          "  --bitrate N      Mbps, default depends on size\n"
          "  --encoder NAME   force one, e.g. h264_amf, h264_nvenc, h264_qsv, libx264\n"
+         "  --av1            try the GPU's AV1 encoder first, else H.264\n"
          "  --capture MODE   auto, wgc or dda (default auto)\n"
          "  --out FILE       default clip.mp4 (not used with --replay)\n\n"
          "Audio, each on its own track:\n"
@@ -80,6 +81,7 @@ static int run(int argc, wchar_t** argv) {
         else if (a == L"--fps") cfg.fps = std::stoi(next());
         else if (a == L"--bitrate") cfg.bitrate = int64_t(std::stod(next()) * 1e6);
         else if (a == L"--encoder") cfg.force = utf8(next());
+        else if (a == L"--av1") cfg.prefer = "av1";
         else if (a == L"--out") out = next();
         else if (a == L"--size") {
             if (swscanf_s(next().c_str(), L"%dx%d", &cfg.width, &cfg.height) != 2)

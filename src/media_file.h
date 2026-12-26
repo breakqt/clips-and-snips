@@ -3,7 +3,7 @@
 #include <filesystem>
 #include <vector>
 
-struct AudioSource {
+struct ClipAudio {
     int stream = 0;
     std::string title;
 };
@@ -20,7 +20,7 @@ public:
     int frameRate() const;  // the nominal one: frames missing from the clip don't lower it
 
     // The separate tracks. A ready-made mix of them in front is left out.
-    const std::vector<AudioSource>& audio() const { return audio_; }
+    const std::vector<ClipAudio>& audio() const { return audio_; }
     int mix() const { return mix_; }  // stream of that mix, or -1
 
     std::vector<double> keyframes() const;
@@ -36,7 +36,7 @@ private:
     };
     std::unique_ptr<AVFormatContext, Close> fmt_;
     int video_ = 0, mix_ = -1;
-    std::vector<AudioSource> audio_;
+    std::vector<ClipAudio> audio_;
     double duration_ = 0, frameTime_ = 1.0 / 60;
 };
 
