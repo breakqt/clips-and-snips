@@ -174,7 +174,7 @@ Where it differs from the mockup:
 | Hints, secondary accents | `#a29587` taupe | 5.4 / 4.5 |
 | Selected and primary buttons | `#846c5b` warm brown, with white text | white on it 4.9 |
 
-Brown is only 2.7 against panels, so a brown control there also gets a mauve border. Brown is never used for text.
+Brown is only 2.7 against panels, so a brown control there also gets a mauve border. Brown is never used for text. The Settings tab draws borders at 60% mauve, 3.4 on panels.
 
 Files for M1: `CMakeLists.txt`, `src/main.cpp`, `src/capture_wgc.*`, `src/capture_dda.*`, `src/capture_switch.*`, `src/converter.*`, `src/encoder.*`, `src/muxer.*`. M3 added `src/audio_*`. M4 added `src/tray.cpp`, `game_detect`, `clip_library`, `config`, `chime` and `session` (the recording loop, out of `main.cpp`). M5 added `browser_ui`, `player`, `thumbnails`, `media_file` and `exporter`, and Dear ImGui 1.93.1 in `third_party/imgui`. M6 added `sized_export`. M7 added `displays`, `pointer`, `sleep_watch.h` and `shaders.hlsl`. P4 added `recorder_link` and `app_icon`. P6 added `startup`, `pause_clock.h` and `track_volume.h`.
 

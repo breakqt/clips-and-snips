@@ -18,6 +18,7 @@
 #include <d3dcompiler.h>
 #include <dwmapi.h>
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <backends/imgui_impl_dx11.h>
 #include <backends/imgui_impl_win32.h>
 #include <optional>
@@ -1584,8 +1585,54 @@ private:
         ImGui::BeginChild(title, {width, 0}, ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
         ImGui::PopStyleColor();
         ImGui::PushStyleColor(ImGuiCol_Text, kMauve);
-        ImGui::SeparatorText(title);
+        ImGui::TextUnformatted(title);
         ImGui::PopStyleColor();
+    }
+
+    // ImGui's slider with its own drawing hidden: a slim bar, filled up to the thumb, and the value on
+    // its right. The value is only drawn, so the slider is still the last item for the caller.
+    void slider(const char* id, int* v, int min, int max, const char* format, ImGuiSliderFlags flags = 0) const {
+        char text[32];
+        const float room = ImGui::CalcTextSize("600 s").x + 12 * scale_;
+        const bool typing = ImGui::TempInputIsActive(ImGui::GetID(id));  // after a Ctrl+click
+        if (!typing) {
+            for (const ImGuiCol c : {ImGuiCol_FrameBg, ImGuiCol_FrameBgHovered, ImGuiCol_FrameBgActive, ImGuiCol_SliderGrab,
+                                     ImGuiCol_SliderGrabActive, ImGuiCol_Border, ImGuiCol_Text})
+                ImGui::PushStyleColor(c, IM_COL32_BLACK_TRANS);
+        }
+        ImGui::SetNextItemWidth(-room);
+        ImGui::SliderInt(id, v, min, max, format, flags | ImGuiSliderFlags_AlwaysClamp);
+        if (!typing) ImGui::PopStyleColor(7);
+
+        const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        snprintf(text, sizeof text, format, *v);
+        dl->AddText({b.x + room - ImGui::CalcTextSize(text).x, a.y + ImGui::GetStyle().FramePadding.y}, ImGui::GetColorU32(ImGuiCol_Text), text);
+        if (ImGui::TempInputIsActive(ImGui::GetItemID())) return;
+
+        // Where SliderBehavior() puts the grab, so that the thumb is under the mouse.
+        const float inner = b.x - a.x - 4, grab = std::min(std::max(inner / float(max - min + 1), ImGui::GetStyle().GrabMinSize), inner);
+        const float t = flags & ImGuiSliderFlags_Logarithmic ? std::log(float(*v) / float(min)) / std::log(float(max) / float(min))
+                                                             : float(*v - min) / float(max - min);
+        const float x = a.x + 2 + grab / 2 + (inner - grab) * std::clamp(t, 0.f, 1.f), y = (a.y + b.y) / 2, half = 3 * scale_;
+        dl->AddRectFilled({a.x, y - half}, {b.x, y + half}, ImGui::GetColorU32(kWindow), half);
+        dl->AddRectFilled({a.x, y - half}, {x, y + half}, ImGui::GetColorU32(kBrown), half);
+        dl->AddRect({a.x, y - half}, {b.x, y + half}, ImGui::GetColorU32(ImGuiCol_Border), half);
+        const bool lit = ImGui::IsItemActive() || ImGui::IsItemHovered();
+        dl->AddCircleFilled({x, y}, 7 * scale_, ImGui::GetColorU32(lit ? kText : kMauve));
+    }
+
+    // ImGui's checkbox with a smaller mark, as its own nearly touches the box.
+    static bool checkbox(const char* text, bool* v) {
+        ImGui::PushStyleColor(ImGuiCol_CheckMark, IM_COL32_BLACK_TRANS);
+        const bool pressed = ImGui::Checkbox(text, v);
+        ImGui::PopStyleColor();
+        if (*v) {
+            const ImVec2 p = ImGui::GetItemRectMin();
+            const float box = ImGui::GetFrameHeight(), pad = std::floor(box * 0.28f);
+            ImGui::RenderCheckMark(ImGui::GetWindowDrawList(), {p.x + pad, p.y + pad}, ImGui::GetColorU32(ImGuiCol_CheckMark), box - pad * 2);
+        }
+        return pressed;
     }
 
     using Options = std::vector<std::pair<std::wstring, std::string>>;  // value and name
@@ -1637,6 +1684,10 @@ private:
             warning("config.json can't be used, so nothing can be changed here: " + configProblem_ +
                     ". Fix it with the button at the bottom, or delete the file.");
         if (!settingsProblem_.empty()) warning(settingsProblem_);
+        // Tighter rows than elsewhere, as this tab is the tallest. The softer border is still 3.4 on panels.
+        ImGui::PushStyleVarY(ImGuiStyleVar_ItemSpacing, std::floor(6 * scale_));
+        ImGui::PushStyleVarY(ImGuiStyleVar_FramePadding, std::floor(4 * scale_));
+        ImGui::PushStyleColor(ImGuiCol_Border, faded(kMauve, 153));
         ImGui::BeginDisabled(!configProblem_.empty());
         const float gap = ImGui::GetStyle().ItemSpacing.x, all = ImGui::GetContentRegionAvail().x;
         const bool two = all >= 760 * scale_;
@@ -1645,7 +1696,6 @@ private:
         drawRecorderCard(width);
         drawRecordingCard(width);
         drawSoundCard(width);
-        drawExportCard(width);
         ImGui::EndGroup();
         if (two) ImGui::SameLine();
         ImGui::BeginGroup();
@@ -1653,11 +1703,14 @@ private:
         drawSavingCard(width);
         drawStorageCard(width);
         drawIgnoredCard(width);
-        ImGui::EndGroup();
+        drawExportCard(width);
         ImGui::EndDisabled();
         // Works on a broken file too, which nothing above can repair.
         if (ImGui::Button("Edit config.json"))
             later_ = [f = L"\"" + file_.path().native() + L"\""] { ShellExecuteW(nullptr, L"open", L"notepad.exe", f.c_str(), nullptr, SW_SHOWNORMAL); };
+        ImGui::EndGroup();
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar(2);
     }
 
     void drawRecorderCard(float width) {
@@ -1682,13 +1735,20 @@ private:
 
         label("Buffer memory");
         const auto mb = [](int64_t bytes) { return (long long)(bytes >> 20); };
-        char text[96] = "Nothing buffered";
-        if (now.bufferSize)
+        if (now.bufferSize) {
+            char text[96];
             snprintf(text, sizeof text, "%lld of %lld MB, %d of %d s", mb(now.bufferUsed), mb(now.bufferSize), now.bufferSeconds, now.bufferKeep);
-        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32_WHITE);  // it runs over the brown
-        ImGui::ProgressBar(now.bufferSize ? float(double(now.bufferUsed) / double(now.bufferSize)) : 0, {-FLT_MIN, 0}, text);
-        ImGui::PopStyleColor();
-        if (now.bufferSize) ImGui::SetItemTooltip("All %lld MB are reserved in RAM while a game is recorded.", mb(now.bufferSize));
+            // No border, as it can't be changed; the dark track shows how long it is.
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
+            ImGui::PushStyleColor(ImGuiCol_FrameBg, kWindow);
+            ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32_WHITE);  // it runs over the brown
+            ImGui::ProgressBar(float(double(now.bufferUsed) / double(now.bufferSize)), {-FLT_MIN, 0}, text);
+            ImGui::PopStyleColor(2);
+            ImGui::PopStyleVar();
+            ImGui::SetItemTooltip("All %lld MB are reserved in RAM while a game is recorded.", mb(now.bufferSize));
+        } else {
+            ImGui::TextUnformatted("Nothing buffered");
+        }
 
         ImGui::BeginDisabled(!recorder_);
         label("Target window");
@@ -1769,7 +1829,7 @@ private:
             change([&](Config& c) { c.capture = *v; });
         label("Buffer length");
         if (!sliding_) seconds_ = cfg_.bufferSeconds;
-        ImGui::SliderInt("##buffer", &seconds_, 5, 600, "%d s", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
+        slider("##buffer", &seconds_, 5, 600, "%d s", ImGuiSliderFlags_Logarithmic);
         sliding_ = ImGui::IsItemActive();
         // Only once it is let go: each change starts the buffer over.
         if (ImGui::IsItemDeactivatedAfterEdit() && seconds_ != cfg_.bufferSeconds) change([&](Config& c) { c.bufferSeconds = seconds_; });
@@ -1793,11 +1853,11 @@ private:
     void drawGeneralCard(float width) {
         card("General", width);
         bool start = cfg_.startWithWindows;
-        if (ImGui::Checkbox("Start with Windows (minimized to tray)", &start)) startWithWindows(start);
+        if (checkbox("Start with Windows (minimized to tray)", &start)) startWithWindows(start);
         if (cfg_.startWithWindows && startupBlocked_)
             warning("Windows has this switched off. Turn Clips and Snips on under Startup apps in Task Manager.");
         bool pause = cfg_.pauseWhenMinimized;
-        if (ImGui::Checkbox("Pause recording when game is minimized", &pause)) change([&](Config& c) { c.pauseWhenMinimized = pause; });
+        if (checkbox("Pause recording when game is minimized", &pause)) change([&](Config& c) { c.pauseWhenMinimized = pause; });
         hint("A pause keeps the buffer, and clips skip the time in between.");
         ImGui::EndChild();
     }
@@ -1815,7 +1875,7 @@ private:
         part(Player::kQuiet, -12, IM_COL32(80, 190, 110, 255));  // as in the editor's mixer
         part(-12, -3, IM_COL32(235, 190, 70, 255));
         part(-3, 0, IM_COL32(230, 70, 70, 255));
-        dl->AddRect(a, b, faded(kMauve, level ? 255 : 90));
+        dl->AddRect(a, b, faded(kMauve, level ? 153 : 90));
         ImGui::Dummy(size);
         if (!level) ImGui::SetItemTooltip("Moves while a game is being recorded.");
     }
@@ -1827,7 +1887,7 @@ private:
         label("Volume");
         int& value = recordVolume_[n];
         if (!volumeHeld_[n]) value = cfg_.*setting;
-        ImGui::SliderInt("##volume", &value, 0, 200, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+        slider("##volume", &value, 0, 200, "%d%%");
         volumeHeld_[n] = ImGui::IsItemActive();
         // Saved once it is let go, as each change writes config.json.
         if (ImGui::IsItemDeactivatedAfterEdit() && value != cfg_.*setting) change([&](Config& c) { c.*setting = value; });
@@ -1879,15 +1939,17 @@ private:
     void drawSavingCard(float width) {
         card("Saving clips", width);
         label("Hotkey");
+        const char* prompt = "Press the new keys, or Esc";
+        const ImVec2 keys{ImGui::CalcTextSize(prompt).x + ImGui::GetStyle().FramePadding.x * 2, 0};  // the same for both
         if (listening_) {
-            if (brownButton("Press the new keys, or Esc", {-FLT_MIN, 0})) listening_ = false;
-        } else if (ImGui::Button((utf8(cfg_.hotkey) + "##hotkey").c_str(), {-FLT_MIN, 0})) {
+            if (brownButton(prompt, keys)) listening_ = false;
+        } else if (ImGui::Button((utf8(cfg_.hotkey) + "##hotkey").c_str(), keys)) {
             listening_ = true;
             hotkeyNote_.clear();
         }
         if (!hotkeyNote_.empty()) warning(hotkeyNote_);
         bool chime = cfg_.saveSound;
-        if (ImGui::Checkbox("Play a sound when a clip is saved", &chime)) change([&](Config& c) { c.saveSound = chime; });
+        if (checkbox("Play a sound when a clip is saved", &chime)) change([&](Config& c) { c.saveSound = chime; });
         ImGui::Spacing();
         ImGui::TextUnformatted("Clip folder");
         ImGui::PushStyleColor(ImGuiCol_Text, kMauve);
@@ -1937,20 +1999,21 @@ private:
         ImGui::Dummy({r * 2, r * 2});
         ImGui::SameLine(0, 16 * scale_);
         ImGui::BeginGroup();
-        const auto legend = [&](ImU32 colour, bool filled, const std::string& text) {
+        const auto legend = [&](ImU32 colour, bool outline, const std::string& text) {
             const ImVec2 p = ImGui::GetCursorScreenPos();
-            const float s = 10 * scale_, y = p.y + (line - s) / 2;
-            if (filled) dl->AddRectFilled({p.x, y}, {p.x + s, y + s}, colour, 2 * scale_);
-            else dl->AddRect({p.x, y}, {p.x + s, y + s}, colour, 2 * scale_);
+            const float s = 10 * scale_;
+            const ImVec2 c{p.x + s / 2, p.y + line / 2};
+            dl->AddCircleFilled(c, s / 2, colour);
+            if (outline) dl->AddCircle(c, s / 2, faded(kMauve, 110));
             ImGui::Dummy({s, line});
             ImGui::SameLine();
             ImGui::TextUnformatted(text.c_str());
         };
-        legend(kText, true, "Clips " + gigabytes(storage_.clips.total));
+        legend(kText, false, "Clips " + gigabytes(storage_.clips.total));
         ImGui::TextDisabled("%s of it starred", gigabytes(storage_.clips.starred).c_str());
         const double other = double(storage_.total - storage_.free) - clips;
-        legend(kTaupe, true, "Other files " + gigabytes(int64_t(std::max(other, 0.0))));
-        legend(kMauve, false, "Free " + gigabytes(storage_.free));
+        legend(kTaupe, false, "Other files " + gigabytes(int64_t(std::max(other, 0.0))));
+        legend(kWindow, true, "Free " + gigabytes(storage_.free));
         ImGui::EndGroup();
         ImGui::Spacing();
         label("Storage limit");
