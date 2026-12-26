@@ -3,7 +3,7 @@
 ## Context
 You want a small, local-only replay clipper: a RAM-only buffer, a save hotkey, separate game and mic tracks, per-game folders, quick trimming, and an export under 20 MB with readable text. It must run on any PC, whatever the GPU vendor, monitor or drive letter. The project folder is empty, so this is a fresh build.
 
-**Status:** M0 is done: the fps cost passed in Diablo IV. M4 is done. M6 and M7 are still open. True exclusive fullscreen is still unproven. OpenGL games are untested but optional.
+**Status:** M0 is done: the fps cost passed in Diablo IV. M4 and M6 are done. M7 is still open. True exclusive fullscreen is still unproven. OpenGL games are untested but optional.
 
 ## Decision: native WGC + hardware encoding, not libobs
 
@@ -105,9 +105,17 @@ Each is one session, one commit, and one test you can do yourself.
   *Pass:* the trimmed video stream is copied, not re-encoded, mutes apply in both preview and export, and both buttons work.
   *Built 2026-12-25:* tray menu, "Browse clips", which runs `clipper.exe --browse` as its own process. Exports go to `Exports` in the clip folder and are never in the index, so the storage cap can't delete them. "Keep separate" puts the mix first and the single tracks after it. The tray and the browser share `clips.json` under a lock, so neither undoes the other's stars. Tests cover bit-identical video, the mutes and timing of exported sound, and the player without a window (seeks within 0.3 s, picture within 16 ms of the clock). Not tested: the editor on screen, mutes by ear, Copy file, Open folder, software-only decoding and other screen scalings.
   *Passed 2026-12-25:* you ran through stars, mutes, trim, export and the file buttons. Added afterwards and done: vertical volume meters beside the picture, one per track plus a master with a playback volume slider that leaves exports alone.
-- [ ] **M6: 20 MB export.** Same Copy file / Open folder buttons when it finishes.
+- [x] **M6: 20 MB export.** Same Copy file / Open folder buttons when it finishes.
   *Pass:* 15, 30 and 60 s clips all land under the cap, and you judge HUD text readable at each length.
-  *Built 2026-12-25, waiting for your test:* "Export under 19MB" beside the lossless button, with a forecast line that follows the trim and a Cancel button. It starts exactly at the mark, puts the unmuted tracks into one, and runs below normal priority. The limit is `exportLimitMB` in `config.json`, read when the browser opens. The table above holds for busy clips; one the recorder needed few bits for keeps 1080p60 at any length that fits. From real Stardew clips: 15 s at 1080p60 = 18.2 MB, 30 s at 1080p30 = 18.0 MB, 60 s at 720p30 = 17.7 MB (15 s to make), and a calm 60 s at 1080p60 = 3.9 MB. HUD text was readable in the one frame checked of each busy clip. Tests cover the limit, exact start, sound timing, mutes and cancelling. Not tested: the new controls on screen, fast motion by eye, 1440p, ultrawide and HEVC clips. The app now also ships `swscale-10.dll`.
+  *Built 2026-12-25:* "Export under 19MB" beside the lossless button, with a forecast line that follows the trim and a Cancel button. It starts exactly at the mark, puts the unmuted tracks into one, and runs below normal priority. The limit is `exportLimitMB` in `config.json`, read when the browser opens. The table above holds for busy clips; one the recorder needed few bits for keeps 1080p60 at any length that fits. From real Stardew clips: 15 s at 1080p60 = 18.2 MB, 30 s at 1080p30 = 18.0 MB, 60 s at 720p30 = 17.7 MB (15 s to make), and a calm 60 s at 1080p60 = 3.9 MB. HUD text was readable in the one frame checked of each busy clip. Tests cover the limit, exact start, sound timing, mutes and cancelling. Not tested: the new controls on screen, fast motion by eye, 1440p, ultrawide and HEVC clips. The app now also ships `swscale-10.dll`.
+  *Passed, recorded 2026-12-26:* AV1 exports of a chaotic Diablo IV clip (`Diablo IV 2026-12-26 07-13-29.mp4`), measured under the old 19 MB cap. All started on the exact frame:
+  - 15 s (10.5 to 25.5 s): 18.48 MB, 1080p60, after an automatic retry pass.
+  - 15 s, the busiest part (30.5 to 45.5 s): 18.65 MB, 1080p60.
+  - 30 s (10.5 to 40.5 s): 18.71 MB, 1080p60.
+  - 60 s (0.3 to 60.3 s): 18.67 MB, 900p30. A bit rough during heavy action, readable enough to share.
+  - Discord inline playback: pass.
+
+  The cap went up to 20 MB afterwards, which makes a busy 60 s clip 1080p30 in AV1 (900p30 in H.264). Not yet judged by eye.
 - [ ] **M7: Hardening + portable zip.** HDR-to-SDR, resolution changes, alt-tab, sleep/wake, laptops with two GPUs, Windows 10, and drawing the Windows mouse pointer in DDA recordings.
   *Pass:* runs from a different folder and drive with nothing else needed. A clean second PC is an optional check.
   *Built 2026-12-25, waiting for your test:*
