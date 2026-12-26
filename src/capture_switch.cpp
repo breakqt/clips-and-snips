@@ -14,6 +14,12 @@ static DWORD pidOf(HWND h) {
     return p;
 }
 
+static std::string classOf(HWND h) {
+    char cls[128] = "";
+    GetClassNameA(h, cls, sizeof cls);
+    return cls;
+}
+
 CaptureSwitch::CaptureSwitch(ID3D11Device* dev, HWND hwnd, CaptureMode mode, Log log, Log notice)
     : wgc_(dev), dda_(dev), hwnd_(hwnd), pid_(pidOf(hwnd)), mode_(mode), log_(std::move(log)),
       notice_(std::move(notice)) {
@@ -26,26 +32,36 @@ CaptureSwitch::CaptureSwitch(ID3D11Device* dev, HWND hwnd, CaptureMode mode, Log
     gpu_ = desc.AdapterLuid;
 }
 
-void CaptureSwitch::setActive(const char* name) {
+void CaptureSwitch::setActive(const char* name, const std::string& why) {
     if (active_ == name) return;
     if (!active_.empty()) ++switches_;
     active_ = name;
-    log_("capture: " + active_);
+    log_("capture: " + active_ + (why.empty() ? "" : ", " + why));
 }
 
-// True only when a picture of the monitor is a picture of the game.
+// True only when a picture of the monitor is a picture of the game. Otherwise notOnlyGame_ says why.
 bool CaptureSwitch::screenIsOnlyGame() {
     blocker_.clear();
+    notOnlyGame_.clear();
+    const auto no = [&](std::string why) {
+        notOnlyGame_ = std::move(why);
+        return false;
+    };
     const HWND fg = GetForegroundWindow();
-    if (!fg || pidOf(fg) != pid_ || IsIconic(hwnd_) || !IsWindowVisible(hwnd_)) return false;
+    if (IsIconic(hwnd_)) return no("the game is minimized");
+    if (!IsWindowVisible(hwnd_)) return no("the game window is hidden");
+    if (!fg) return no("no window has focus");
+    if (pidOf(fg) != pid_) return no("another window has focus: " + classOf(fg));
 
     MONITORINFO mi{sizeof mi};
-    if (!GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &mi)) return false;
+    if (!GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &mi)) return no("the monitor could not be read");
     RECT wr, cr;
     POINT o{0, 0};
-    if (!GetWindowRect(hwnd_, &wr) || !GetClientRect(hwnd_, &cr) || !ClientToScreen(hwnd_, &o)) return false;
+    if (!GetWindowRect(hwnd_, &wr) || !GetClientRect(hwnd_, &cr) || !ClientToScreen(hwnd_, &o))
+        return no("the game window could not be read");
     OffsetRect(&cr, o.x, o.y);
-    if (!EqualRect(&wr, &mi.rcMonitor) && !EqualRect(&cr, &mi.rcMonitor)) return false;
+    if (!EqualRect(&wr, &mi.rcMonitor) && !EqualRect(&cr, &mi.rcMonitor))
+        return no("the game does not fill the monitor");
 
     // Any other app's window above the game on this monitor rules DDA out.
     int guard = 0;
@@ -63,10 +79,8 @@ bool CaptureSwitch::screenIsOnlyGame() {
         DWORD cloaked = 0;
         DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof cloaked);
         if (cloaked) continue;
-        char cls[128] = "";
-        GetClassNameA(w, cls, sizeof cls);
-        blocker_ = cls;
-        return false;
+        blocker_ = classOf(w);
+        return no("window on top: " + blocker_);
     }
     return true;
 }
@@ -211,7 +225,7 @@ bool CaptureSwitch::tickWgc(Converter& conv, double now) {
             onWgcFail(now);
             return false;
         }
-        setActive("WGC (window)");
+        setActive("WGC (window)", notOnlyGame_);
     }
     SourceFrame f;
     switch (wgc_.poll(f)) {
@@ -239,19 +253,18 @@ bool CaptureSwitch::tick(Converter& conv) {
     const bool steady = gate_.update(screenIsOnlyGame(), now);
 
     // Name the window that keeps fullscreen capture off, or it looks like a freeze.
+    // Once each, because some overlays come and go all the time.
     if (blocker_.empty()) {
         blockedSince_ = 0;
-        loggedBlocker_.clear();
     } else {
         if (blockedSince_ == 0) blockedSince_ = now;
-        if (now - blockedSince_ > 1.0 && loggedBlocker_ != blocker_) {
-            loggedBlocker_ = blocker_;
+        if (now - blockedSince_ > 1.0 && loggedBlockers_.insert(blocker_).second)
             log_("fullscreen capture held off by a window on top: " + blocker_);
-        }
     }
 
     if (steady && now >= ddaBannedUntil_) return tickDda(conv, now);
     if (mode_ == CaptureMode::Dda) {
+        if (dda_.running() && !notOnlyGame_.empty()) log_("DDA stopped, " + notOnlyGame_);
         dda_.stop();
         return false;
     }

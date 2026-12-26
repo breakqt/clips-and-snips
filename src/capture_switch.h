@@ -6,6 +6,8 @@
 #include "fullscreen_gate.h"
 #include <deque>
 #include <functional>
+#include <set>
+#include <string>
 
 enum class CaptureMode { Auto, Wgc, Dda };
 
@@ -34,7 +36,7 @@ private:
     bool tickWgc(Converter& conv, double now);
     void onDdaLoss(double now);
     void onWgcFail(double now);
-    void setActive(const char* name);
+    void setActive(const char* name, const std::string& why = {});
 
     WgcCapture wgc_;
     DdaCapture dda_;
@@ -47,7 +49,8 @@ private:
     DisplayColor color_;
     HMONITOR ddaMon_ = nullptr, colorMon_ = nullptr;
     std::deque<double> losses_;
-    std::string active_, blocker_, loggedBlocker_;
+    std::string active_, blocker_, notOnlyGame_;
+    std::set<std::string> loggedBlockers_;
     FullscreenGate gate_;
     double goneSince_ = 0, nextFind_ = 0;
     double ddaRetryAt_ = 0, ddaBannedUntil_ = 0, wgcRetryAt_ = 0, blockedSince_ = 0, colorAt_ = 0;
