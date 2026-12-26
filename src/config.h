@@ -24,7 +24,7 @@ struct Config {
     std::wstring microphone = L"default";
     std::wstring clipFolder;    // empty = Videos\Clipper; relative = beside the exe
     double storageLimitGB = 0;  // 0 = never delete anything
-    double exportLimitMB = 19;  // millions of bytes, for the small export
+    double exportLimitMB = 20;  // millions of bytes, for the small export
     std::wstring exportCodec = L"h264";  // or av1: sharper at the same size, but old devices can't play it
     bool saveSound = true;
     std::vector<AppRule> apps;

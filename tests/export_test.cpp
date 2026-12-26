@@ -195,18 +195,18 @@ static void plans() {
         if (!ok) printf("%dx%d@%d, %.0f s: got %d lines at %d\n", w, h, fps, s, p ? p->height : 0, p ? p->fps / p->every : 0);
         return ok;
     };
-    CHECK(is(1920, 1080, 60, 15, 19'000'000, 1080, 60));
-    CHECK(is(1920, 1080, 60, 30, 19'000'000, 1080, 30));
-    CHECK(is(1920, 1080, 60, 60, 19'000'000, 720, 30));
-    CHECK(is(2560, 1440, 60, 8, 19'000'000, 1440, 60));   // short enough to keep it all
-    CHECK(is(2560, 1440, 60, 15, 19'000'000, 1080, 60));
-    CHECK(is(1920, 1080, 144, 15, 19'000'000, 1080, 48));  // whole steps only
-    CHECK(is(1280, 720, 30, 5, 19'000'000, 720, 30));      // never scaled up
-    CHECK(is(1920, 1080, 60, 60, 19'000'000, 720, 30, 30'000'000));   // busy
-    CHECK(is(1920, 1080, 60, 60, 19'000'000, 1080, 60, 900'000));     // calm: fits as it is
-    CHECK(!planSized(1920, 1080, 60, 0, 3600, 19'000'000));
-    const auto av1 = planSized(1920, 1080, 60, 30'000'000, 60, 19'000'000, true);
-    CHECK(av1 && av1->height == 900 && av1->fps / av1->every == 30);  // H.264 gets 720 lines
+    CHECK(is(1920, 1080, 60, 15, 20'000'000, 1080, 60));
+    CHECK(is(1920, 1080, 60, 30, 20'000'000, 1080, 30));
+    CHECK(is(1920, 1080, 60, 60, 20'000'000, 900, 30));
+    CHECK(is(2560, 1440, 60, 8, 20'000'000, 1440, 60));   // short enough to keep it all
+    CHECK(is(2560, 1440, 60, 15, 20'000'000, 1080, 60));
+    CHECK(is(1920, 1080, 144, 15, 20'000'000, 1080, 48));  // whole steps only
+    CHECK(is(1280, 720, 30, 5, 20'000'000, 720, 30));      // never scaled up
+    CHECK(is(1920, 1080, 60, 60, 20'000'000, 900, 30, 30'000'000));   // busy
+    CHECK(is(1920, 1080, 60, 60, 20'000'000, 1080, 60, 900'000));     // calm: fits as it is
+    CHECK(!planSized(1920, 1080, 60, 0, 3600, 20'000'000));
+    const auto av1 = planSized(1920, 1080, 60, 30'000'000, 60, 20'000'000, true);
+    CHECK(av1 && av1->height == 1080 && av1->fps / av1->every == 30);  // H.264 gets 900 lines
 }
 
 int wmain(int argc, wchar_t** argv) {

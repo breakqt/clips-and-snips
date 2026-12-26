@@ -1,7 +1,7 @@
 # Portable Windows game clipper: plan
 
 ## Context
-You want a small, local-only replay clipper: a RAM-only buffer, a save hotkey, separate game and mic tracks, per-game folders, quick trimming, and an export under 19 MB with readable text. It must run on any PC, whatever the GPU vendor, monitor or drive letter. The project folder is empty, so this is a fresh build.
+You want a small, local-only replay clipper: a RAM-only buffer, a save hotkey, separate game and mic tracks, per-game folders, quick trimming, and an export under 20 MB with readable text. It must run on any PC, whatever the GPU vendor, monitor or drive letter. The project folder is empty, so this is a fresh build.
 
 **Status:** M0 is done: the fps cost passed in Diablo IV. M4 is done. M6 and M7 are still open. True exclusive fullscreen is still unproven. OpenGL games are untested but optional.
 
@@ -54,13 +54,13 @@ GPL is fine for personal use. If you later distribute it, the whole app must be 
 ## Export tradeoffs
 **Lossless trim** copies the video untouched. It can only start on a keyframe, so there is one every second and the start point snaps up to 1 s early. Many players and chat apps play only the first audio track, so it mixes the unmuted tracks into one by default, with a "keep separate" option.
 
-**Under 19 MB** (19,000,000 bytes, configurable) uses two-pass x264 at low priority. It checks the final size and retries if it's over. Clip length decides the quality:
+**Under 20 MB** (20,000,000 bytes, configurable) uses two-pass x264 at low priority. It checks the final size and retries if it's over. Clip length decides the quality:
 
 | Length | Approx. video bitrate | Starting preset |
 |---|---|---|
-| 15 s | 9.5 Mbps | 1080p60 |
-| 30 s | 4.7 Mbps | 1080p30 |
-| 60 s | 2.3 Mbps | 720p30 |
+| 15 s | 10.3 Mbps | 1080p60 |
+| 30 s | 5.1 Mbps | 1080p30 |
+| 60 s | 2.5 Mbps | 900p30 |
 
 It drops frame rate before resolution, because resolution is what keeps text legible. A 60 s fast-motion clip will still look soft, so the UI shows the expected result as you trim. A "crop to region" option can follow if needed.
 
@@ -105,7 +105,7 @@ Each is one session, one commit, and one test you can do yourself.
   *Pass:* the trimmed video stream is copied, not re-encoded, mutes apply in both preview and export, and both buttons work.
   *Built 2026-12-25:* tray menu, "Browse clips", which runs `clipper.exe --browse` as its own process. Exports go to `Exports` in the clip folder and are never in the index, so the storage cap can't delete them. "Keep separate" puts the mix first and the single tracks after it. The tray and the browser share `clips.json` under a lock, so neither undoes the other's stars. Tests cover bit-identical video, the mutes and timing of exported sound, and the player without a window (seeks within 0.3 s, picture within 16 ms of the clock). Not tested: the editor on screen, mutes by ear, Copy file, Open folder, software-only decoding and other screen scalings.
   *Passed 2026-12-25:* you ran through stars, mutes, trim, export and the file buttons. Added afterwards and done: vertical volume meters beside the picture, one per track plus a master with a playback volume slider that leaves exports alone.
-- [ ] **M6: 19 MB export.** Same Copy file / Open folder buttons when it finishes.
+- [ ] **M6: 20 MB export.** Same Copy file / Open folder buttons when it finishes.
   *Pass:* 15, 30 and 60 s clips all land under the cap, and you judge HUD text readable at each length.
   *Built 2026-12-25, waiting for your test:* "Export under 19MB" beside the lossless button, with a forecast line that follows the trim and a Cancel button. It starts exactly at the mark, puts the unmuted tracks into one, and runs below normal priority. The limit is `exportLimitMB` in `config.json`, read when the browser opens. The table above holds for busy clips; one the recorder needed few bits for keeps 1080p60 at any length that fits. From real Stardew clips: 15 s at 1080p60 = 18.2 MB, 30 s at 1080p30 = 18.0 MB, 60 s at 720p30 = 17.7 MB (15 s to make), and a calm 60 s at 1080p60 = 3.9 MB. HUD text was readable in the one frame checked of each busy clip. Tests cover the limit, exact start, sound timing, mutes and cancelling. Not tested: the new controls on screen, fast motion by eye, 1440p, ultrawide and HEVC clips. The app now also ships `swscale-10.dll`.
 - [ ] **M7: Hardening + portable zip.** HDR-to-SDR, resolution changes, alt-tab, sleep/wake, laptops with two GPUs, Windows 10, and drawing the Windows mouse pointer in DDA recordings.
