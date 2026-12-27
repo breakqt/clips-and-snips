@@ -45,9 +45,10 @@ bool WgcCapture::start(HWND hwnd, bool hdr) {
         if (ApiInformation::IsPropertyPresent(cls, L"IsBorderRequired")) {
             try { session_.IsBorderRequired(false); } catch (const winrt::hresult_error&) {}
         }
-        // 24H2+: stop Windows copying every refresh of a high-Hz monitor.
+        // 24H2+: lift Windows' own frame rate cap. A longer wait skips game frames, and 0 is
+        // reported to leave the cap on (robmikh/Win32CaptureSample#82).
         if (ApiInformation::IsPropertyPresent(cls, L"MinUpdateInterval")) {
-            try { session_.MinUpdateInterval(std::chrono::milliseconds(8)); } catch (const winrt::hresult_error&) {}
+            try { session_.MinUpdateInterval(std::chrono::milliseconds(1)); } catch (const winrt::hresult_error&) {}
         }
         session_.StartCapture();
         hwnd_ = hwnd;
