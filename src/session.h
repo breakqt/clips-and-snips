@@ -37,6 +37,7 @@ struct SessionHooks {
     std::function<void()> ready;                   // buffering has begun
     std::function<void(const BufferUse&)> buffer;  // once a second, on the capture thread; optional
     std::function<void(bool)> paused;              // the game was minimized or is back; optional
+    std::function<void(HWND)> window;              // the game recreated its window and this one is captured now; optional
     // Loudest samples of the PC's sound and the microphone since the last call, 0 to 1,
     // or -1 without that track. 20 times a second, on the capture thread; optional.
     std::function<void(float sound, float mic)> levels;

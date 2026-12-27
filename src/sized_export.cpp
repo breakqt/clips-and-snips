@@ -8,6 +8,9 @@
 
 namespace fs = std::filesystem;
 
+// Which frames to keep for at most so many a second. Whole steps only: every other frame is smooth, two out of three is not.
+static int stepFor(int fps, int most) { return std::max(1, int(std::ceil(double(fps) / most - 0.05))); }
+
 std::optional<SizedPlan> planSized(int width, int height, int fps, int64_t sourceRate, double seconds, int64_t limit, bool av1) {
     if (width < 2 || height < 2 || fps < 1 || seconds <= 0) return {};
     const double total = double(limit) * 8 * 0.98 / seconds;
@@ -23,13 +26,11 @@ std::optional<SizedPlan> planSized(int width, int height, int fps, int64_t sourc
 
     if (av1) need *= kAv1Rate;
 
-    // Whole steps only: every other frame is smooth, two out of three is not.
-    const auto step = [&](int most) { return std::max(1, int(std::ceil(double(fps) / most - 0.05))); };
     const auto use = [&](int lines, int most) {
         const double k = std::min({1.0, double(lines) / std::min(width, height), 3840.0 / std::max(width, height)});
         p.width = std::max(2, int(std::lround(width * k / 2)) * 2);
         p.height = std::max(2, int(std::lround(height * k / 2)) * 2);
-        p.every = step(most);
+        p.every = stepFor(fps, most);
         p.videoRate = int64_t(rate);
         p.quality = rate * p.every / (double(p.width) * p.height * fps) / need;
         return p.quality >= 1;
@@ -46,8 +47,10 @@ std::optional<SizedPlan> planSized(int width, int height, int fps, int64_t sourc
 SizedPlan planYouTube(int width, int height, int fps) {
     SizedPlan p;
     p.fps = std::max(1, fps);
+    p.every = stepFor(p.fps, 60);
     const double k = std::max(1.0, 1440.0 / std::max(1, std::min(width, height)));
-    p.width = std::max(2, int(std::lround(width * k / 2)) * 2);
+    // av1_amf only writes widths that are a multiple of 8, whatever it is asked for.
+    p.width = std::max(8, int(std::lround(width * k / 8)) * 8);
     p.height = std::max(2, int(std::lround(height * k / 2)) * 2);
     // YouTube asks for 24 Mbps at 1440p60. More for more pixels, which gives 54 at 4K60 (it asks for 53 to 68).
     p.videoRate = int64_t(24e6 * std::max(1.0, double(p.width) * p.height / (2560.0 * 1440.0)));
@@ -153,6 +156,7 @@ private:
         cfg.width = plan_.width;
         cfg.height = plan_.height;
         cfg.fps = plan_.fps;
+        cfg.every = plan_.every;
         cfg.bitrate = rate;
         cfg.prefer = "av1";
         cfg.fromMemory = true;
@@ -255,13 +259,13 @@ private:
 };
 
 // The unmuted tracks as one.
-ExportAudio oneTrack(const TrimJob& job, MediaFile& sound, double start, int64_t rate) {
-    ExportAudio audio = loadAudio(sound, wantedAudio(sound, job.muted), start, job.out, job.volume);
+ExportAudio oneTrack(const TrimJob& job, MediaFile& sound, double start, int64_t rate, const std::atomic<bool>& cancel) {
+    ExportAudio audio = loadAudio(sound, wantedAudio(sound, job.muted), start, job.out, job.volume, &cancel);
     auto& tracks = audio.tracks;
     const AVCodecContext* only = tracks.size() == 1 ? tracks[0].in.codec : nullptr;
     // A lone track in some other format is copied as it is.
     if (tracks.size() > 1 || volumeChanged(job, sound) || (only && only->codec_id == AV_CODEC_ID_AAC && only->sample_rate == 48000 && only->ch_layout.nb_channels == 2)) {
-        MixedAudio mix = mixAudio(audio.copies(), rate);
+        MixedAudio mix = mixAudio(audio.copies(), rate, &cancel);
         const std::string title = tracks.size() > 1 ? kMixTitle : tracks[0].title;
         tracks.clear();
         audio.codecs.push_back(std::move(mix.codec));
@@ -336,7 +340,7 @@ TrimResult exportSized(const TrimJob& job, int64_t limit, std::atomic<float>& pr
     video.run(1, plan->videoRate, stats, {}, {}, [&](float p) { progress = p * 0.3f; });
     const double start = video.start(), seconds = double(video.frames()) * plan->every / plan->fps;
 
-    ExportAudio audio = oneTrack(job, sound, start, plan->audioRate);
+    ExportAudio audio = oneTrack(job, sound, start, plan->audioRate, cancel);
     auto& tracks = audio.tracks;
     // What the video has to share the file with, the file's own tables included.
     int64_t rest = 6000 + video.frames() * 20;
@@ -380,7 +384,7 @@ TrimResult exportYouTube(const TrimJob& job, std::atomic<float>& progress, const
     const SizedPlan plan = planYouTube(par->width, par->height, sound.frameRate());
     SizedVideo video(job, plan, false, cancel);
     // The first picture can be half a frame before the mark.
-    ExportAudio audio = oneTrack(job, sound, std::max(0.0, job.in - 0.5 / plan.fps), plan.audioRate);
+    ExportAudio audio = oneTrack(job, sound, std::max(0.0, job.in - 0.5 / plan.fps), plan.audioRate, cancel);
 
     TrimResult result;
     fs::path part = job.to;

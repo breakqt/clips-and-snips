@@ -24,9 +24,9 @@ public:
     bool ended() const { return ended_; }
     bool otherGpu() const { return otherGpu_; }  // the game moved to a monitor only another GPU can duplicate
     bool minimized() const { return IsIconic(hwnd_) != FALSE; }
+    HWND window() const { return hwnd_; }  // changes when the game recreates it
     int switches() const { return switches_; }
     int ddaLosses() const { return totalLosses_; }
-    double colorSec = 0, switchSec = 0;  // temporary diagnostics; the caller resets them
 
 private:
     bool screenIsOnlyGame();

@@ -1,7 +1,11 @@
 #include "audio_mix.h"
 #include <algorithm>
 
-static void addTrack(const MixInput& t, int64_t start, std::vector<float> (&sum)[2]) {
+static void stopIf(const std::atomic<bool>* cancel) {
+    if (cancel && *cancel) throw std::runtime_error("cancelled");
+}
+
+static void addTrack(const MixInput& t, int64_t start, std::vector<float> (&sum)[2], const std::atomic<bool>* cancel) {
     const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_AAC);
     if (!codec) throw std::runtime_error("no AAC decoder in this FFmpeg build");
     FfPtr<AVCodecContext> dec(avcodec_alloc_context3(codec));
@@ -28,6 +32,7 @@ static void addTrack(const MixInput& t, int64_t start, std::vector<float> (&sum)
         }
     };
     for (const auto& p : t.packets) {
+        stopIf(cancel);
         ffcheck(avcodec_send_packet(dec.get(), p.get()), "decode audio");
         receive();
     }
@@ -35,7 +40,7 @@ static void addTrack(const MixInput& t, int64_t start, std::vector<float> (&sum)
     receive();
 }
 
-MixedAudio mixAudio(const std::vector<MixInput>& in, int64_t bitrate) {
+MixedAudio mixAudio(const std::vector<MixInput>& in, int64_t bitrate, const std::atomic<bool>* cancel) {
     MixedAudio out;
     int64_t start = INT64_MAX, end = INT64_MIN;
     const AVCodecContext* best = nullptr;
@@ -62,7 +67,7 @@ MixedAudio mixAudio(const std::vector<MixInput>& in, int64_t bitrate) {
 
     std::vector<float> sum[2];
     for (auto& s : sum) s.resize(size_t(end - start));
-    for (const auto& t : in) addTrack(t, start, sum);
+    for (const auto& t : in) addTrack(t, start, sum, cancel);
 
     FfPtr<AVPacket> pkt(av_packet_alloc());
     if (!pkt) throw std::bad_alloc();
@@ -84,6 +89,7 @@ MixedAudio mixAudio(const std::vector<MixInput>& in, int64_t bitrate) {
     const int size = enc->frame_size;
     // One frame of silence past the end, so the last real packet comes out whole.
     for (int64_t at = 0; at < end - start + size; at += size) {
+        stopIf(cancel);
         FfPtr<AVFrame> f(av_frame_alloc());
         if (!f) throw std::bad_alloc();
         f->format = enc->sample_fmt;

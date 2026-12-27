@@ -183,11 +183,20 @@ std::filesystem::file_time_type ConfigFile::time() const {
 Config ConfigFile::load() {
     const ConfigLock lock;
     seen_ = time();  // before reading, so an edit made meanwhile is still noticed
-    if (std::filesystem::exists(path_)) return Config::parse(readFile(path_));
-    const Config fresh;
-    writeFile(path_, fresh.json());
-    seen_ = time();
-    return fresh;
+    std::string text;
+    try {
+        if (!std::filesystem::exists(path_)) {
+            const Config fresh;
+            writeFile(path_, fresh.json());
+            seen_ = time();
+            return fresh;
+        }
+        text = readFile(path_);
+    } catch (...) {
+        seen_ = std::filesystem::file_time_type::min();  // not seen after all: changed() asks for another try
+        throw;
+    }
+    return Config::parse(text);
 }
 
 Config ConfigFile::update(const std::function<void(Config&)>& edit) {

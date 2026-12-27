@@ -25,6 +25,8 @@ public:
     const Thumbnail* find(const std::wstring& key);  // null = not made yet
     // Replaces the list of what to make next: whatever is on screen now.
     void want(std::vector<std::pair<std::wstring, std::filesystem::path>> list);
+    // While paused no file is open, so one can be deleted. Waits for the one that is being read.
+    void pause(bool on);
 
 private:
     void loop();
@@ -36,7 +38,8 @@ private:
     std::condition_variable cv_;
     std::vector<std::pair<std::wstring, std::filesystem::path>> wanted_;
     std::map<std::wstring, Thumbnail> done_;
-    std::atomic<bool> quit_{false};
+    std::atomic<bool> quit_{false}, paused_{false};
+    bool reading_ = false;
     std::thread thread_;
 };
 

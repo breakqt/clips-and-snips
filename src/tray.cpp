@@ -32,6 +32,7 @@ static constexpr UINT WM_ENDED = WM_APP + 3;    // wParam: SessionEnd, lParam: s
 static constexpr UINT WM_READY = WM_APP + 4;
 static constexpr UINT WM_FALLBACK = WM_APP + 5; // clips go to the Videos folder instead
 static constexpr UINT WM_NOTICE = WM_APP + 6;   // lParam: std::string*
+static constexpr UINT WM_WINDOW = WM_APP + 8;   // lParam: the window the session captures now; 7 is WM_CAPTURE
 static constexpr int kHotkeyId = 1;
 static constexpr SIZE kSmallest{640, 360};      // smaller windows are splash screens and dialogs
 static constexpr double kRetryAfter = 30;
@@ -96,6 +97,7 @@ public:
         dir_ = fs::path(buf).parent_path();
         config_.emplace(dir_ / L"config.json");
         openLog();
+        log("started");
         taskbarCreated_ = RegisterWindowMessageW(L"TaskbarCreated");
         idle_ = dotIcon(RGB(130, 130, 130));
         live_ = dotIcon(RGB(220, 40, 40));
@@ -135,26 +137,30 @@ public:
 private:
     // ---- log and notifications
 
+    static constexpr int64_t kLogMax = 2'000'000;
+
+    // Also starts a new file once the log is too large. The one before it is kept.
     void openLog() {
+        if (log_) fclose(log_);
         const fs::path p = dir_ / L"ClipsAndSnips.log";
         std::error_code ec;
-        if (const auto size = fs::file_size(p, ec); !ec && size > 2'000'000) {
+        if (const auto size = fs::file_size(p, ec); !ec && int64_t(size) > kLogMax) {
             fs::path old = p;
             old += L".old";
             MoveFileExW(p.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING);
         }
         log_ = _wfsopen(p.c_str(), L"ab", _SH_DENYWR);
-        log("started");
     }
 
     void log(const std::string& s) {
+        const std::lock_guard lock(logMutex_);
         if (!log_) return;
         SYSTEMTIME t;
         GetLocalTime(&t);
-        const std::lock_guard lock(logMutex_);
         fprintf(log_, "%04d-%02d-%02d %02d:%02d:%02d.%03d  %s\r\n", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
                 t.wSecond, t.wMilliseconds, s.c_str());
         fflush(log_);
+        if (_ftelli64(log_) > kLogMax) openLog();  // the recorder can run for weeks
     }
 
     NOTIFYICONDATAW iconData() const {
@@ -232,10 +238,13 @@ private:
         try {
             next = config_->load();
         } catch (const std::exception& e) {
-            notify(L"config.json: " + wide(e.what()) + (first ? L". Using the defaults." : L". Keeping the previous settings."));
+            // One that can't be read is tried again every second, but only told of once.
+            const bool retrying = config_->changed(), told = std::exchange(toldUnread_, retrying);
+            if (!retrying || !told) notify(L"config.json: " + wide(e.what()) + (first ? L". Using the defaults." : L". Keeping the previous settings."));
             if (first) apply(std::move(next), first);
             return;  // a broken file doesn't say whether to start with Windows
         }
+        toldUnread_ = false;
         apply(std::move(next), first);
         try {
             setStartup(cfg_.startWithWindows);  // also after this folder was moved
@@ -345,7 +354,12 @@ private:
         library_.reset();
         library_ = std::make_unique<ClipLibrary>(root);
         log("clip folder: " + utf8(root.native()));
-        if (library_->damaged())
+        checkIndex();
+    }
+
+    // After everything that reads the index again.
+    void checkIndex() {
+        if (library_ && library_->takeDamaged())
             notify(L"The clip index was damaged and has been set aside. Older clips are safe but no longer managed.");
     }
 
@@ -430,6 +444,7 @@ private:
             paused_ = paused;
             PostMessageW(wnd_, WM_READY, 0, 0);
         };
+        hooks.window = [this](HWND h) { PostMessageW(wnd_, WM_WINDOW, 0, LPARAM(h)); };
         hooks.levels = [this](float sound, float mic) { link_.publishLevels({sound, mic}); };
         worker_ = std::thread([this, opt, hooks] {
             std::string error;
@@ -587,13 +602,11 @@ private:
         const bool bigger = area(size) > area(active_->size) * 11 / 10;
         const bool oldGone = !IsWindow(active_->hwnd) || !IsWindowVisible(active_->hwnd);
         if (w.pid == active_->pid) {
-            // The recording follows a recreated window by itself. It only starts
-            // over when its picture is now too small, or the old window is just hidden.
+            // The recording follows a recreated window by itself, and says so with WM_WINDOW. It only
+            // starts over when its picture is now too small, or the old window is just hidden.
             if (bigger || (h != active_->hwnd && IsWindow(active_->hwnd) && oldGone)) {
                 log("the game window changed, starting over at its new size");
                 restartWith(t);
-            } else {
-                active_->hwnd = h;
             }
             return;
         }
@@ -628,6 +641,7 @@ private:
         } catch (const std::exception& e) {
             notify(L"The clip is saved, but the clip index isn't: " + wide(e.what()));
         }
+        checkIndex();
     }
 
     void enforceLimit(const std::wstring& justSaved) {
@@ -672,6 +686,7 @@ private:
         } catch (const std::exception& e) {
             log(std::string("clip index not refreshed: ") + e.what());
         }
+        checkIndex();
         const auto last = library_ ? library_->last() : std::nullopt;
 
         std::wstring head = status();
@@ -687,6 +702,7 @@ private:
                 } catch (const std::exception& e) {
                     notify(L"Star not saved: " + wide(e.what()));
                 }
+                checkIndex();
             }, last->starred);
         else add(menu, L"Star last clip", nullptr);
         add(menu, L"Open Clips and Snips", [this] { openWindow(); });
@@ -745,6 +761,10 @@ private:
         case WM_ENDED:
             onEnded(*std::unique_ptr<std::string>(reinterpret_cast<std::string*>(l)), SessionEnd(w));
             return 0;
+        case WM_WINDOW:  // comes before the WM_ENDED of its session
+            if (active_) active_->hwnd = HWND(l);
+            publish();
+            return 0;
         case WM_READY:
             updateIcon();
             return 0;
@@ -797,6 +817,7 @@ private:
 
     Config cfg_;
     std::optional<ConfigFile> config_;
+    bool toldUnread_ = false;
 
     GameDetector detector_;
     double scanned_ = 0;

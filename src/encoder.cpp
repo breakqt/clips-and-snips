@@ -95,9 +95,9 @@ Encoder::Encoder(ID3D11Device* dev, const EncoderConfig& cfg, const Candidate& c
     AVCodecContext* x = ctx_.get();
     x->width = w;
     x->height = h;
-    x->time_base = {1, cfg.fps};
-    x->framerate = {cfg.fps, 1};
-    x->gop_size = cfg.fps;  // one keyframe a second, for lossless trimming
+    x->time_base = {cfg.every, cfg.fps};
+    x->framerate = {cfg.fps, cfg.every};
+    x->gop_size = std::max(1, cfg.fps / cfg.every);  // one keyframe a second, for lossless trimming
     x->max_b_frames = 0;
     x->bit_rate = cfg.bitrate ? cfg.bitrate : autoBitrate(w, h, cfg.fps, codec->id);
     x->rc_max_rate = x->bit_rate * 5 / 4;
@@ -176,7 +176,7 @@ Encoder::Encoder(ID3D11Device* dev, const EncoderConfig& cfg, const Candidate& c
     ffcheck(r, "open");
 
     char buf[160];
-    snprintf(buf, sizeof buf, "%s, %dx%d @ %d fps, %.0f Mbps, %s", c.codec.c_str(), w, h, cfg.fps,
+    snprintf(buf, sizeof buf, "%s, %dx%d @ %.4g fps, %.0f Mbps, %s", c.codec.c_str(), w, h, av_q2d(x->framerate),
              x->bit_rate / 1e6, gpuFrames_ ? "frames stay on the GPU" : "via system memory");
     desc_ = buf;
 }
@@ -240,11 +240,10 @@ void Encoder::send(AVFrame* f, const Sink& sink) {
             av_packet_unref(pkt_.get());
         }
     };
-    const auto sendFrame = [&] { return avcodec_send_frame(ctx_.get(), f); };
-    int r = timed(sendSec, sendFrame);
+    int r = avcodec_send_frame(ctx_.get(), f);
     for (int tries = 0; r == AVERROR(EAGAIN) && tries < 200; ++tries) {
         drain();
-        r = timed(sendSec, sendFrame);
+        r = avcodec_send_frame(ctx_.get(), f);
         if (r == AVERROR(EAGAIN)) Sleep(1);
     }
     ffcheck(r, "send frame");

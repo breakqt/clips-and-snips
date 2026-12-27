@@ -322,7 +322,10 @@ public:
 
     ~Browser() {
         ShowWindow(wnd_, SW_HIDE);
-        cancel_ = true;  // stops one that encodes; a lossless one takes a moment, so it finishes
+        // A lossless export usually takes a moment, so it may finish. Anything longer stops:
+        // until this process ends, the window can't be opened again.
+        for (const double until = nowSec() + 3; exporting_ && exportingAs_ == Preset::Original && !exportDone_ && nowSec() < until;) Sleep(10);
+        cancel_ = true;
         if (exportThread_.joinable()) exportThread_.join();
         SetWindowLongPtrW(wnd_, GWLP_USERDATA, 0);
         unwatchFolder();
@@ -512,11 +515,18 @@ private:
         case WM_ERASEBKGND:
             return 1;
         case WM_CLOSE:
-            PostQuitMessage(0);
+            if (exporting_ && !exportDone_ && exportingAs_ != Preset::Original) later_ = [this] { askClose(); };
+            else PostQuitMessage(0);
             return 0;
         default:
             return DefWindowProcW(h, m, w, l);
         }
+    }
+
+    void askClose() {
+        if (MessageBoxW(wnd_, L"An export is still running. Close the window and cancel it?", kAppName,
+                        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES)
+            PostQuitMessage(0);
     }
 
     void frame() {
@@ -582,12 +592,22 @@ private:
         scan();
     }
 
+    // After everything that reads an index again.
+    void checkIndex(ClipLibrary& library) {
+        if (!library.takeDamaged()) return;
+        problem_ = "The clip index was damaged and has been set aside. Older clips are safe but no longer managed.";
+        if (tab_ == Tab::Settings) settingsProblem_ = problem_;  // the other isn't shown there
+    }
+
     void scan() {
+        static constexpr char kUnread[] = "Stars can't be read right now: ";
         try {
             library_.refresh();
+            if (problem_.starts_with(kUnread)) problem_.clear();
         } catch (const std::exception& e) {
-            problem_ = std::string("Stars can't be read right now: ") + e.what();
+            problem_ = std::string(kUnread) + e.what();
         }
+        checkIndex(library_);
         std::map<std::wstring, const Clip*> index;
         for (const auto& c : library_.clips()) index[lower(c.file)] = &c;
         items_.clear();
@@ -630,6 +650,7 @@ private:
         } catch (const std::exception& e) {
             problem_ = std::string("Star not saved: ") + e.what();
         }
+        checkIndex(library_);
     }
 
     void open(const std::wstring& file) {
@@ -678,6 +699,7 @@ private:
         } catch (const std::exception& e) {
             problem_ = std::string("Stars not saved: ") + e.what();
         }
+        checkIndex(library_);
     }
 
     // Asks first, about all clips but the one being exported.
@@ -699,15 +721,19 @@ private:
         // The editor holds its clip open, which would keep it from moving.
         const std::wstring current = selected_;
         const bool open = !current.empty() && std::find(files.begin(), files.end(), current) != files.end();
-        const double in = in_, out = out_;
+        const double in = in_, out = out_, at = open && player_ ? player_->position() : 0;
+        std::vector<std::pair<bool, float>> sound;  // muted and volume of each track
         const Tab tab = tab_;
         if (open) {
+            if (player_)
+                for (const auto& t : player_->tracks()) sound.emplace_back(t.muted, t.volume);
             close();
             tab_ = tab;
         }
         std::string failed;  // the first reason
         size_t kept = 0;
         bool currentKept = false;
+        thumbs_->pause(true);  // it would hold a clip open too
         for (const auto& file : files) {
             const fs::path path = library_.root() / file;
             std::string why;
@@ -729,18 +755,24 @@ private:
             if (!kept++) failed = why;
             if (file == current) currentKept = true;
         }
-        // Their entries in the index go with the next clip that is saved, like that of a clip deleted in Explorer.
-        scan();
+        thumbs_->pause(false);
         if (open && currentKept) {
             this->open(current);
             tab_ = tab;
             if (player_) {
                 in_ = in;
                 out_ = out;
+                for (size_t i = 0; i < std::min(sound.size(), player_->tracks().size()); ++i) {
+                    player_->tracks()[i].muted = sound[i].first;
+                    player_->tracks()[i].volume = sound[i].second;
+                }
+                player_->seek(at);
             }
         }
         if (kept) problem_ = (files.size() == 1 ? "Not deleted: " : std::to_string(kept) + " of " + std::to_string(files.size()) + " not deleted: ") + failed;
         else note_ = "In the Recycle Bin: " + (files.size() == 1 ? utf8(fs::path(files[0]).stem()) : std::to_string(files.size()) + " clips");
+        // Their entries in the index go with the next clip that is saved, like that of a clip deleted in Explorer.
+        scan();
     }
 
     // The clip and its trim stay as they are for the way back.
@@ -826,9 +858,14 @@ private:
     template <class F>
     void withRecorderLibrary(F&& f) {
         const fs::path folder = recorderFolder(file_, cfg_);
-        if (folder == library_.root()) return f(library_);
+        if (folder == library_.root()) {
+            f(library_);
+            return checkIndex(library_);
+        }
         ClipLibrary other(folder);
+        checkIndex(other);
         f(other);
+        checkIndex(other);
     }
 
     void refreshStorage() {
@@ -868,6 +905,7 @@ private:
         c.storageLimitGB = gb;
         ClipLibrary library(folder);
         const auto p = library.prune(c.storageLimitBytes(), L"", true);
+        checkIndex(library);
         if (p.deleted.empty()) return true;
         const std::wstring text = L"The clips in this folder already use " + wide(gigabytes(library.usage().total)) +
             L". After the next save, the oldest " + std::to_wstring(p.deleted.size()) +
@@ -986,7 +1024,7 @@ private:
     void rename(const std::wstring& path, const std::wstring& name, bool move) {
         if (!change([&](Config& c) { c.setRule({path, name, false}); }) || !move) return;
         // The clip in the editor is held open, which would keep it from moving.
-        const auto open = std::find_if(library_.clips().begin(), library_.clips().end(), [&](const Clip& c) { return c.file == selected_; });
+        const auto open = std::find_if(library_.clips().begin(), library_.clips().end(), [&](const Clip& c) { return lower(c.file) == lower(selected_); });
         if (open != library_.clips().end() && lower(open->exe) == lower(path) && open->game != name && !(exporting_ && exportFrom_ == selected_)) {
             const Tab tab = tab_;
             close();
@@ -1188,7 +1226,7 @@ private:
             }
             exportThread_ = std::thread([this, job, preset, av1 = av1_, limit = limitBytes_, h = wnd_] {
                 try {
-                    result_ = preset == Preset::Original  ? exportTrim(job, progress_)
+                    result_ = preset == Preset::Original  ? exportTrim(job, progress_, cancel_)
                               : preset == Preset::YouTube ? exportYouTube(job, progress_, cancel_)
                                                           : exportSized(job, limit, progress_, cancel_, av1);
                 } catch (const std::exception& e) {
@@ -1261,7 +1299,7 @@ private:
         const auto p = planYouTube(s.cx, s.cy, player_->frameRate());
         const auto bytes = int64_t(double(p.videoRate + (anySound() ? p.audioRate : 0)) * (out_ - in_) / 8);
         char buf[64];
-        snprintf(buf, sizeof buf, "%d\xC3\x97%d \xC2\xB7 %d fps \xC2\xB7 ~", p.width, p.height, p.fps);
+        snprintf(buf, sizeof buf, "%d\xC3\x97%d \xC2\xB7 %.4g fps \xC2\xB7 ~", p.width, p.height, double(p.fps) / p.every);
         const std::string text = outputLabel() + buf + megabytes(bytes);
         snprintf(buf, sizeof buf, "The clip is %ld\xC3\x97%ld. Encoded at %.0f Mbps.", s.cx, s.cy, double(p.videoRate) / 1e6);
         return {text, buf};
@@ -2045,12 +2083,10 @@ private:
         if (exporting_) {
             const float cancelWidth = ImGui::CalcTextSize("Cancel").x + ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetStyle().ItemSpacing.x;
             ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32_WHITE);  // it runs over the brown
-            ImGui::ProgressBar(progress_, {exportingAs_ != Preset::Original ? -cancelWidth : -1, 0});
+            ImGui::ProgressBar(progress_, {-cancelWidth, 0});
             ImGui::PopStyleColor();
-            if (exportingAs_ != Preset::Original) {
-                ImGui::SameLine();
-                if (ImGui::Button("Cancel")) cancel_ = true;
-            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel")) cancel_ = true;
         } else if (problem_.empty() && !exported_.empty()) {
             // The note goes first so it is never cut off.
             const std::string text = (note_.empty() ? "" : note_ + "  \xC2\xB7  ") + clock(result_.seconds) + "  \xC2\xB7  " + megabytes(result_.bytes) +
@@ -3074,9 +3110,18 @@ private:
 
 int runBrowser(HINSTANCE inst, int show, const wchar_t* folder) {
     const winrt::handle once(CreateMutexW(nullptr, TRUE, L"Local\\ClipperBrowserRunning"));
-    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+    bool first = GetLastError() != ERROR_ALREADY_EXISTS;
+    // A window that isn't visible is still opening, or closing: then this one takes over as soon as it is gone.
+    for (int i = 0; !first && i < 50; ++i) {
+        if (const HWND h = FindWindowW(kClass, nullptr); h && IsWindowVisible(h)) break;
+        const DWORD r = WaitForSingleObject(once.get(), 100);
+        first = r == WAIT_OBJECT_0 || r == WAIT_ABANDONED;
+    }
+    if (!first) {
         if (const HWND h = FindWindowW(kClass, nullptr)) {
-            if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
+            // Async, because one that hangs would take this process with it.
+            if (!IsWindowVisible(h)) ShowWindowAsync(h, SW_SHOW);
+            if (IsIconic(h)) ShowWindowAsync(h, SW_RESTORE);
             SetForegroundWindow(h);
         }
         return 0;

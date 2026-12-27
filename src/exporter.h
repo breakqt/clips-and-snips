@@ -29,8 +29,9 @@ struct ExportAudio {
 // Streams of the tracks that aren't muted.
 std::vector<int> wantedAudio(const MediaFile& clip, const std::vector<bool>& muted);
 bool volumeChanged(const TrimJob& job, const MediaFile& clip);  // of a track that is wanted
-// Their packets from start to end, in seconds. volume is as in TrimJob.
-ExportAudio loadAudio(MediaFile& clip, const std::vector<int>& streams, double start, double end, const std::vector<float>& volume);
+// Their packets from start to end, in seconds. volume is as in TrimJob. Throws if cancelled.
+ExportAudio loadAudio(MediaFile& clip, const std::vector<int>& streams, double start, double end, const std::vector<float>& volume,
+                      const std::atomic<bool>* cancel = nullptr);
 
 struct TrimResult {
     double start = 0, seconds = 0;
@@ -46,5 +47,5 @@ struct TrimResult {
 };
 
 // Copies the video untouched. The unmuted tracks become one, which is only
-// encoded again if the clip doesn't already hold that mix at these volumes.
-TrimResult exportTrim(const TrimJob& job, std::atomic<float>& progress);
+// encoded again if the clip doesn't already hold that mix at these volumes. Throws if cancelled.
+TrimResult exportTrim(const TrimJob& job, std::atomic<float>& progress, const std::atomic<bool>& cancel);

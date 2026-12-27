@@ -20,7 +20,8 @@ std::optional<SizedPlan> planSized(int width, int height, int fps, int64_t sourc
 TrimResult exportSized(const TrimJob& job, int64_t limit, std::atomic<float>& progress, const std::atomic<bool>& cancel,
                        bool av1 = false);
 
-// At least 1440 lines at the clip's own rate, because YouTube gives those its better codecs.
+// At least 1440 lines, because YouTube gives those its better codecs. At the clip's own rate up to 60 fps,
+// which is all YouTube shows; above that, whole steps of it as in planSized.
 SizedPlan planYouTube(int width, int height, int fps);
 
 // Encodes the trim again on the GPU, in one pass, as planYouTube says. Starts exactly at the

@@ -7,6 +7,7 @@
 
 struct EncoderConfig {
     int width = 0, height = 0, fps = 60;
+    int every = 1;        // for an export that keeps every so many frames: the rate is fps / every
     int64_t bitrate = 0;  // 0 = pick from size and fps
     std::string force;    // e.g. "libx264"; empty = auto-detect
     std::string prefer;   // e.g. "av1": tried first on the game's GPU, then the usual order
@@ -31,7 +32,6 @@ public:
     int width() const { return ctx_->width; }
     int height() const { return ctx_->height; }
     const std::string& description() const { return desc_; }
-    double sendSec = 0;  // temporary diagnostics; the caller resets it
 
 private:
     struct Candidate {

@@ -32,6 +32,13 @@ void Thumbnails::want(std::vector<std::pair<std::wstring, std::filesystem::path>
     if (!wanted_.empty()) cv_.notify_all();
 }
 
+void Thumbnails::pause(bool on) {
+    std::unique_lock lock(m_);
+    paused_ = on;
+    cv_.notify_all();
+    if (on) cv_.wait(lock, [&] { return !reading_; });
+}
+
 void Thumbnails::loop() {
     for (;;) {
         std::pair<std::wstring, std::filesystem::path> job;
@@ -39,10 +46,11 @@ void Thumbnails::loop() {
             std::unique_lock lock(m_);
             cv_.wait(lock, [&] {
                 std::erase_if(wanted_, [&](const auto& w) { return done_.contains(w.first); });
-                return quit_ || !wanted_.empty();
+                return quit_ || (!paused_ && !wanted_.empty());
             });
             if (quit_) return;
             job = wanted_.front();
+            reading_ = true;
         }
         Thumbnail t;
         try {
@@ -51,8 +59,10 @@ void Thumbnails::loop() {
         }
         {
             const std::lock_guard lock(m_);
-            done_[job.first] = t;
+            reading_ = false;
+            if (t.image || !paused_) done_[job.first] = t;  // else it may only have been cut short: again later
         }
+        cv_.notify_all();
         wake_();
     }
 }
@@ -124,7 +134,7 @@ Thumbnail Thumbnails::make(const std::filesystem::path& path) {
     FfPtr<AVPacket> pkt(av_packet_alloc());
     if (!f || !pkt) throw std::bad_alloc();
     for (int r = AVERROR(EAGAIN); r != 0;) {
-        if (quit_) throw std::runtime_error("closing");
+        if (quit_ || paused_) throw std::runtime_error("stopped");
         const bool more = file.read(pkt.get());
         avcodec_send_packet(dec.get(), more ? pkt.get() : nullptr);
         av_packet_unref(pkt.get());

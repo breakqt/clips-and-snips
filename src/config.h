@@ -54,7 +54,8 @@ public:
     const std::filesystem::path& path() const { return path_; }
 
     bool changed() const { return time() != seen_; }  // since the last load or update, by anyone
-    Config load();  // writes the defaults if there is no file. Throws if it is broken.
+    // Writes the defaults if there is no file. Throws if it is broken, or can't be read; then changed() stays true.
+    Config load();
     // Changes only what `edit` touches and returns the result. Throws, leaving the file
     // alone, if it is broken or the new value isn't allowed.
     Config update(const std::function<void(Config&)>& edit);

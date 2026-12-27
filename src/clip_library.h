@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct Clip {
@@ -33,7 +34,9 @@ public:
     static std::filesystem::path exportPath(const std::filesystem::path& root, const std::filesystem::path& clip,
                                             const std::wstring& suffix = L"trim");
 
-    bool damaged() const { return damaged_; }  // the old index was unreadable and set aside
+    // An index was unreadable and set aside. Any call that changes something can find that out, as can refresh().
+    bool damaged() const { return damaged_; }
+    bool takeDamaged() { return std::exchange(damaged_, false); }  // the same, but tells of each one once
     const std::vector<Clip>& clips() const { return clips_; }
     void refresh();  // picks up what the other process changed
 

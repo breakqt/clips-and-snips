@@ -50,22 +50,6 @@ static void logWorkingSet(const char* when, const Encoder::Log& log) {
     log(buf);
 }
 
-static void logSlowTick(double total, double color, double swtch, double send, const Encoder::Log& log) {
-    if (total <= 0.008) return;
-    std::string parts;
-    const auto add = [&](const char* name, double sec) {
-        if (sec <= 0) return;
-        char buf[40];
-        snprintf(buf, sizeof buf, "%s%s=%.1f", parts.empty() ? "" : ", ", name, 1000 * sec);
-        parts += buf;
-    };
-    add("color", color);
-    add("switch", swtch);
-    add("send", send);
-    char buf[160];
-    snprintf(buf, sizeof buf, "slow tick: %.1f ms (%s)", 1000 * total, parts.c_str());
-    log(buf);
-}
 
 SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, const std::atomic<bool>& stop) {
     const auto& log = hooks.log;
@@ -140,6 +124,16 @@ SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, cons
                     "). Clips still work, but if RAM runs out Windows may page the buffer to disk.");
     }
 
+    HWND captured = hwnd;
+    const auto capture = [&] {
+        const bool got = cap.tick(conv);
+        if (cap.window() != captured) {
+            captured = cap.window();
+            if (hooks.window) hooks.window(captured);
+        }
+        return got;
+    };
+
     log("waiting for the first picture");
     double waitFrom = nowSec();
     while (!stop) {
@@ -148,7 +142,7 @@ SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, cons
             waitFrom = nowSec();
             continue;
         }
-        if (cap.tick(conv)) break;
+        if (capture()) break;
         if (cap.ended()) throw std::runtime_error("the window closed");
         if (nowSec() - waitFrom > 30) throw std::runtime_error("no picture after 30 s");
         Sleep(5);
@@ -225,7 +219,6 @@ SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, cons
     SleepWatch clock;
     while (!stop && !cap.ended() && (seconds == 0 || tick < int64_t(seconds) * cfg.fps)) {
         const double begin = nowSec();
-        cap.colorSec = cap.switchSec = enc->sendSec = 0;
         // Hours of nothing in the buffer would end up in the next clip.
         if (clock.slept(begin, awakeSec()) || std::any_of(tracks.begin(), tracks.end(), [](auto& t) { return t->slept(); })) {
             interrupted("the PC was asleep");
@@ -264,7 +257,7 @@ SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, cons
             continue;
         }
         try {
-            if (tick > 0) fresh = cap.tick(conv);
+            if (tick > 0) fresh = capture();
             if (cap.otherGpu()) {
                 interrupted("the game moved to a monitor on another GPU");
                 break;
@@ -311,7 +304,6 @@ SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, cons
         const double end = nowSec();
         work += end - begin;
         worst = std::max(worst, end - begin);
-        logSlowTick(end - begin, cap.colorSec, cap.switchSec, enc->sendSec, log);
         const int64_t due = int64_t((end - t0) * cfg.fps) + 1;
         missed += due - (tick + 1) > 0 ? due - (tick + 1) : 0;
         tick = std::max(tick + 1, due);

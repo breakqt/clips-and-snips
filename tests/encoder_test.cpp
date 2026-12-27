@@ -120,7 +120,7 @@ static void replay(Encoder& enc, AVCodecID id, const fs::path& dir, const wchar_
 
     // From 1.7 to 3.5 s: starts on the keyframe at 1 s, bit for bit the same.
     std::atomic<float> progress{0};
-    const auto r = exportTrim({clip, to, 1.7, 3.5, {}, false}, progress);
+    const auto r = exportTrim({clip, to, 1.7, 3.5, {}, false}, progress, false);
     CHECK(std::abs(r.start - 1) < 0.001 && std::abs(r.seconds - 2.5) < 0.02);
     const Clip t = load(to);
     CHECK(t.packets.size() == 150 && t.decoded == 150 && t.keys[0]);

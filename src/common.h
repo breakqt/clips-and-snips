@@ -32,16 +32,6 @@ inline double nowSec() {
     return static_cast<double>(t.QuadPart) * period;
 }
 
-// Temporary diagnostics: runs f and adds the seconds it took to sum.
-template <class F>
-auto timed(double& sum, F f) {
-    struct Add {
-        double& sum;
-        double from = nowSec();
-        ~Add() { sum += nowSec() - from; }
-    } add{sum};
-    return f();
-}
 
 enum class Poll { Fresh, None, Lost };
 

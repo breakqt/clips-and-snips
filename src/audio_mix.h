@@ -1,5 +1,6 @@
 #pragma once
 #include "ff.h"
+#include <atomic>
 #include <cmath>
 #include <vector>
 
@@ -24,5 +25,5 @@ struct MixedAudio {
 };
 
 // Several AAC tracks played together as one, for players that only play the first.
-// No packets come back if none went in. bitrate 0 = the highest of the inputs.
-MixedAudio mixAudio(const std::vector<MixInput>& in, int64_t bitrate = 0);
+// No packets come back if none went in. bitrate 0 = the highest of the inputs. Throws if cancelled.
+MixedAudio mixAudio(const std::vector<MixInput>& in, int64_t bitrate = 0, const std::atomic<bool>* cancel = nullptr);

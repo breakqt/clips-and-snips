@@ -155,8 +155,9 @@ std::optional<Clip> ClipLibrary::last() const {
 void ClipLibrary::setStarred(const std::vector<std::wstring>& files, bool starred) {
     const IndexLock lock;
     refresh();
+    // The window reads names from the disk, where a folder's capitals can differ from the index.
     for (auto& c : clips_)
-        if (std::find(files.begin(), files.end(), c.file) != files.end()) c.starred = starred;
+        if (std::any_of(files.begin(), files.end(), [name = lower(c.file)](const auto& f) { return lower(f) == name; })) c.starred = starred;
     save();
 }
 
@@ -221,6 +222,7 @@ ClipLibrary::Moved ClipLibrary::moveTo(const std::wstring& exe, const std::wstri
     refresh();
     const std::wstring name = folderName(game);
     fs::create_directories(root_ / name);
+    MoveFileW((root_ / name).c_str(), (root_ / name).c_str());  // a folder that was there takes on the new capitals
     for (auto& c : clips_) {
         if (lower(c.exe) != lower(exe) || c.game == game) continue;
         const fs::path from = root_ / c.file;
@@ -228,9 +230,10 @@ ClipLibrary::Moved ClipLibrary::moveTo(const std::wstring& exe, const std::wstri
         if (!fs::exists(from, ec)) continue;
         std::wstring stem = from.stem();
         if (const std::wstring old = folderName(c.game); stem.starts_with(old)) stem = name + stem.substr(old.size());
-        const fs::path to = lower(from.parent_path()) == lower(root_ / name) && from.stem() == stem
-                                ? from : unused(root_ / name, stem);
-        if (to != from && !MoveFileW(from.c_str(), to.c_str())) {
+        fs::path to = root_ / name / (stem + L".mp4");
+        const bool same = lower(to) == lower(from);  // but for capitals: the name is only taken by the clip itself
+        if (!same) to = unused(root_ / name, stem);
+        if (!(same && to.filename() == from.filename()) && !MoveFileW(from.c_str(), to.c_str())) {
             ++out.failed;
             continue;
         }

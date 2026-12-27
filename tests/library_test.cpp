@@ -103,6 +103,19 @@ static void configFile(const fs::path& tmp) {
     };
     CHECK(refused(byHand, [](Config& n) { n.bufferSeconds = 4; }));
     CHECK(refused("{ damaged", quiet));
+
+    // One that can't be read for a moment is tried again; one that is broken waits for an edit.
+    const auto fails = [&] {
+        try { window.load(); } catch (const std::exception&) { return true; }
+        return false;
+    };
+    CHECK(fails() && !window.changed());
+    writeFile(tray.path(), byHand);
+    {
+        const winrt::file_handle held(CreateFileW(tray.path().c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr));
+        CHECK(held && fails() && window.changed());
+    }
+    CHECK(!window.load().saveSound && !window.changed());
 }
 
 static void detection(const fs::path& tmp) {
@@ -241,6 +254,56 @@ static void library(const fs::path& root) {
     CHECK(ClipLibrary(inner).damaged() && fs::exists(inner / L"clips.json.damaged"));
 }
 
+// The name as it is on the disk, capitals and all.
+static std::wstring onDisk(const fs::path& p) {
+    WIN32_FIND_DATAW d;
+    const HANDLE h = FindFirstFileW(p.c_str(), &d);
+    if (h == INVALID_HANDLE_VALUE) return {};
+    FindClose(h);
+    return d.cFileName;
+}
+
+static void capitals(const fs::path& root) {
+    put(root / L"hades" / L"hades 2026.mp4", 10);
+    put(root / L"hades" / L"my run.mp4", 10);
+    ClipLibrary lib(root);
+    lib.add(root / L"hades" / L"hades 2026.mp4", L"hades", L"C:\\h.exe");
+    lib.add(root / L"hades" / L"my run.mp4", L"hades", L"C:\\h.exe");
+    const auto starred = [&](size_t i) { return ClipLibrary(root).clips().at(i).starred; };
+    lib.setStarred(L"Hades\\HADES 2026.mp4", true);
+    CHECK(starred(0) && !starred(1));
+    lib.setStarred(std::vector<std::wstring>{L"HADES\\hades 2026.mp4", L"HADES\\My Run.mp4"}, true);
+    CHECK(starred(0) && starred(1));
+
+    const auto m = lib.moveTo(L"C:\\h.exe", L"Hades");
+    CHECK(m.moved == 2 && m.failed == 0);
+    CHECK(lib.clips()[0].file == L"Hades\\Hades 2026.mp4" && lib.clips()[1].file == L"Hades\\my run.mp4");
+    CHECK(lib.clips()[0].game == L"Hades" && lib.clips()[0].starred && lib.clips()[1].starred);
+    CHECK(onDisk(root / L"hades") == L"Hades" && onDisk(root / L"hades" / L"hades 2026.mp4") == L"Hades 2026.mp4");
+    CHECK(std::distance(fs::directory_iterator(root / L"Hades"), {}) == 2);
+    CHECK(lib.countElsewhere(L"C:\\h.exe", L"Hades") == 0 && lib.usage().total == 20);
+}
+
+// The index goes bad while the app is running, not before it starts.
+static void damagedLater(const fs::path& root) {
+    const fs::path index = root / L"clips.json";
+    put(root / L"A" / L"1.mp4", 10);
+    put(root / L"A" / L"2.mp4", 10);
+    ClipLibrary lib(root);
+    lib.add(root / L"A" / L"1.mp4", L"A", L"a.exe");
+    CHECK(!lib.takeDamaged());
+    writeFile(index, "{ damaged");
+    lib.refresh();
+    CHECK(lib.damaged() && lib.clips().empty() && fs::exists(root / L"clips.json.damaged"));
+    CHECK(lib.takeDamaged() && !lib.damaged() && !lib.takeDamaged());  // told once
+    lib.refresh();
+    CHECK(!lib.damaged());
+    writeFile(index, "{ damaged again");
+    lib.add(root / L"A" / L"2.mp4", L"A", L"a.exe");  // reads it again as well
+    CHECK(lib.takeDamaged() && lib.clips().size() == 1);
+    CHECK(ClipLibrary(root).clips().size() == 1 && fs::exists(root / L"A" / L"1.mp4"));
+}
+
 static void defaultFolder(const fs::path& videos) {
     fs::create_directories(videos);
     CHECK(ClipLibrary::defaultFolderIn(videos) == videos / L"Clips and Snips");
@@ -357,6 +420,8 @@ int wmain(int argc, wchar_t** argv) {
         configFile(tmp / L"config");
         detection(tmp / L"detect");
         library(tmp / L"clips");
+        capitals(tmp / L"capitals");
+        damagedLater(tmp / L"damaged");
         defaultFolder(tmp / L"videos");
         recorderLink();
         startup();

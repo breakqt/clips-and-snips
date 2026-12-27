@@ -48,7 +48,8 @@ std::vector<MixInput> ExportAudio::copies() const {
     return out;
 }
 
-ExportAudio loadAudio(MediaFile& clip, const std::vector<int>& streams, double start, double end, const std::vector<float>& volume) {
+ExportAudio loadAudio(MediaFile& clip, const std::vector<int>& streams, double start, double end, const std::vector<float>& volume,
+                      const std::atomic<bool>* cancel) {
     ExportAudio out;
     for (const int s : streams) {
         out.codecs.push_back(describe(clip.stream(s)));
@@ -68,6 +69,7 @@ ExportAudio loadAudio(MediaFile& clip, const std::vector<int>& streams, double s
     FfPtr<AVPacket> a(av_packet_alloc());
     if (!a) throw std::bad_alloc();
     while (clip.read(a.get())) {
+        if (cancel && *cancel) throw std::runtime_error("cancelled");
         const size_t i = size_t(std::find(streams.begin(), streams.end(), a->stream_index) - streams.begin());
         const AVRational tb = clip.stream(a->stream_index)->time_base;
         const double at = double(a->pts) * av_q2d(tb);
@@ -83,7 +85,7 @@ ExportAudio loadAudio(MediaFile& clip, const std::vector<int>& streams, double s
     return out;
 }
 
-TrimResult exportTrim(const TrimJob& job, std::atomic<float>& progress) {
+TrimResult exportTrim(const TrimJob& job, std::atomic<float>& progress, const std::atomic<bool>& cancel) {
     MediaFile src(job.from), sound(job.from);
     const std::vector<int> wanted = wantedAudio(src, job.muted);
     const bool several = wanted.size() > 1, louder = volumeChanged(job, src);  // or quieter
@@ -109,15 +111,14 @@ TrimResult exportTrim(const TrimJob& job, std::atomic<float>& progress) {
     std::vector<int> streams = wanted;
     if (readyMix) streams.insert(streams.begin(), src.mix());
     if (readyMix && !job.separate) streams.resize(1);
-    ExportAudio audio = loadAudio(sound, streams, start, job.out, job.volume);
+    ExportAudio audio = loadAudio(sound, streams, start, job.out, job.volume, &cancel);
     auto& codecs = audio.codecs;
     auto& tracks = audio.tracks;
     if ((several && !readyMix) || louder) {
         const std::vector<MixInput> in = audio.copies();
-        // The mix takes the highest bitrate of its inputs. A file only tells the average,
-        // which is next to nothing for a mostly silent track.
-        codecs[0]->bit_rate = std::max<int64_t>(codecs[0]->bit_rate, 192'000);
-        MixedAudio mix = mixAudio(in);
+        // Not the inputs' own bitrate: a file only tells the average, next to nothing for a mostly
+        // silent track, and far above 192 kbps FFmpeg's AAC encoder can hang.
+        MixedAudio mix = mixAudio(in, 192'000, &cancel);
         codecs.push_back(std::move(mix.codec));
         const std::string title = several ? kMixTitle : tracks[0].title;
         if (!job.separate || !several) tracks.clear();
@@ -149,6 +150,7 @@ TrimResult exportTrim(const TrimJob& job, std::atomic<float>& progress) {
             }
         };
         for (; more && double(pkt->dts) * vtb < job.out - 0.001; more = src.read(pkt.get())) {
+            if (cancel) throw std::runtime_error("cancelled");
             const double at = double(pkt->dts) * vtb;
             writeAudio(at);
             end = std::max(end, pkt->pts + pkt->duration);

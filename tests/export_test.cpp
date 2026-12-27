@@ -76,19 +76,19 @@ static std::pair<FfPtr<AVCodecContext>, std::vector<FfPtr<AVPacket>>> tone(doubl
     return {std::move(c), std::move(packets)};
 }
 
-static void makeClip(const fs::path& file) {
+static void makeClip(const fs::path& file, int width = 320, int height = 180, int fps = kFps) {
     const AVCodec* codec = avcodec_find_encoder_by_name("libx264");
     FfPtr<AVCodecContext> v(avcodec_alloc_context3(codec));
-    v->width = 320;
-    v->height = 180;
+    v->width = width;
+    v->height = height;
     v->pix_fmt = AV_PIX_FMT_YUV420P;
-    v->time_base = {1, kFps};
-    v->framerate = {kFps, 1};
-    v->gop_size = kFps;
+    v->time_base = {1, fps};
+    v->framerate = {fps, 1};
+    v->gop_size = fps;
     v->max_b_frames = 0;
     v->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
     ffcheck(avcodec_open2(v.get(), codec, nullptr), "open x264");
-    const auto video = encode(v.get(), kSeconds * kFps, [](AVFrame* f, int k) {
+    const auto video = encode(v.get(), kSeconds * fps, [](AVFrame* f, int k) {
         for (int y = 0; y < f->height; ++y)
             for (int x = 0; x < f->width; ++x) f->data[0][y * f->linesize[0] + x] = uint8_t(x + y + k * 3);
         for (int p = 1; p < 3; ++p) memset(f->data[p], 128, size_t(f->linesize[p]) * f->height / 2);
@@ -170,8 +170,8 @@ static double level(const std::vector<float>& a, double hz, double from, double 
     return 2 * std::hypot(s, c) / double(e - b);
 }
 
-// Brightness of one pixel in the first picture.
-static int firstPixel(const fs::path& file, int x, int y) {
+// Brightness of one pixel in the first picture, and the size it decodes to, whatever the file says.
+static int firstPixel(const fs::path& file, int x, int y, SIZE* size = nullptr) {
     MediaFile m(file);
     const AVStream* s = m.video();
     FfPtr<AVCodecContext> d(avcodec_alloc_context3(avcodec_find_decoder(s->codecpar->codec_id)));
@@ -180,13 +180,17 @@ static int firstPixel(const fs::path& file, int x, int y) {
     m.select({s->index});
     FfPtr<AVPacket> p(av_packet_alloc());
     FfPtr<AVFrame> f(av_frame_alloc());
+    const auto pixel = [&] {
+        if (size) *size = {f->width, f->height};
+        return int(f->data[0][y * f->linesize[0] + x]);
+    };
     while (m.read(p.get())) {
         avcodec_send_packet(d.get(), p.get());
         av_packet_unref(p.get());
-        if (avcodec_receive_frame(d.get(), f.get()) == 0) return f->data[0][y * f->linesize[0] + x];
+        if (avcodec_receive_frame(d.get(), f.get()) == 0) return pixel();
     }
     avcodec_send_packet(d.get(), nullptr);
-    return avcodec_receive_frame(d.get(), f.get()) == 0 ? f->data[0][y * f->linesize[0] + x] : -1;
+    return avcodec_receive_frame(d.get(), f.get()) == 0 ? pixel() : -1;
 }
 
 static void plans() {
@@ -212,15 +216,46 @@ static void plans() {
 
 // A picture for each second, in order, and closing it halfway doesn't wait for the rest.
 static void youTubePlans() {
-    const auto is = [](int w, int h, int fps, int toW, int toH, int64_t rate) {
+    const auto is = [](int w, int h, int fps, int toW, int toH, int64_t rate, int every = 1) {
         const auto p = planYouTube(w, h, fps);
-        return p.width == toW && p.height == toH && p.fps == fps && p.every == 1 && p.videoRate == rate;
+        const bool ok = p.width == toW && p.height == toH && p.fps == fps && p.every == every && p.videoRate == rate;
+        if (!ok) printf("%dx%d@%d: got %dx%d, 1 in %d, %lld bps\n", w, h, fps, p.width, p.height, p.every, p.videoRate);
+        return ok;
     };
     CHECK(is(1920, 1080, 60, 2560, 1440, 24'000'000));
     CHECK(is(1920, 1080, 30, 2560, 1440, 24'000'000));
     CHECK(is(1080, 1920, 60, 1440, 2560, 24'000'000));
     CHECK(is(2560, 1440, 60, 2560, 1440, 24'000'000));  // already there: only encoded again
     CHECK(is(3840, 2160, 60, 3840, 2160, 54'000'000));
+    CHECK(is(2560, 1080, 60, 3416, 1440, 32'025'000));  // 21:9: 3413 isn't a multiple of 8
+    CHECK(is(3440, 1440, 60, 3440, 1440, 32'250'000));
+    CHECK(is(1440, 1080, 60, 1920, 1440, 24'000'000));  // 4:3
+    CHECK(is(1280, 1024, 60, 1800, 1440, 24'000'000));  // 5:4
+    CHECK(is(1921, 1081, 60, 2560, 1440, 24'000'000));  // odd
+    CHECK(is(1367, 769, 60, 2560, 1440, 24'000'000));
+    // Over 60 fps: whole steps down.
+    CHECK(is(1920, 1080, 75, 2560, 1440, 24'000'000, 2));
+    CHECK(is(1920, 1080, 120, 2560, 1440, 24'000'000, 2));
+    CHECK(is(1920, 1080, 144, 2560, 1440, 24'000'000, 3));
+    CHECK(is(1920, 1080, 240, 2560, 1440, 24'000'000, 4));
+    CHECK(is(1920, 1080, 61, 2560, 1440, 24'000'000));  // 60, but for how it was measured
+}
+
+// Nothing is read while paused, so the file can go; it is made after all once that is over.
+static void pausedThumbnails(const fs::path& clip) {
+    com_ptr<ID3D11Device> dev;
+    check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, dev.put(), nullptr, nullptr), "device");
+    Thumbnails thumbs(dev.get(), [] {});
+    thumbs.want({{L"a", clip}});
+    thumbs.pause(true);
+    const bool early = thumbs.find(L"a") != nullptr;  // it may just have been quick enough
+    const fs::path moved = clip.parent_path() / L"moved.mp4";
+    CHECK(MoveFileW(clip.c_str(), moved.c_str()) && MoveFileW(moved.c_str(), clip.c_str()));
+    Sleep(50);
+    CHECK((thumbs.find(L"a") != nullptr) == early);
+    thumbs.pause(false);
+    for (const double t = nowSec(); !thumbs.find(L"a") && nowSec() - t < 10;) Sleep(5);
+    CHECK(thumbs.find(L"a") && thumbs.find(L"a")->image);
 }
 
 static void filmstrip(const fs::path& clip) {
@@ -246,7 +281,7 @@ int wmain(int argc, wchar_t** argv) {
     av_log_set_level(AV_LOG_ERROR);
     if (argc == 3) {
         std::atomic<float> progress{0};
-        const auto r = exportTrim({argv[1], argv[2], 3.4, 9, {}, false}, progress);
+        const auto r = exportTrim({argv[1], argv[2], 3.4, 9, {}, false}, progress, false);
         const Read all = readAll(argv[1]), t = readAll(argv[2]);
         const size_t at = size_t(std::find(all.video.begin(), all.video.end(), t.video.at(0)) - all.video.begin());
         const bool same = at + t.video.size() <= all.video.size() && std::equal(t.video.begin(), t.video.end(), all.video.begin() + at);
@@ -275,9 +310,10 @@ int wmain(int argc, wchar_t** argv) {
         CHECK(snapToKeyframe({0, 1, 2}, 1.9) == 1 && snapToKeyframe({0, 1, 2}, 2) == 2 && snapToKeyframe({}, 2) == 0);
 
         std::atomic<float> progress{0};
+        const std::atomic<bool> go{false}, stop{true};
         // Start mark at 2.7 s: the copy begins at 2 s. Tones at 3-4 s and 4-5 s land at 1-2 s and 2-3 s.
         const auto trim = [&](std::vector<bool> muted, bool separate) {
-            const auto r = exportTrim({clip, to, 2.7, 5.5, std::move(muted), separate}, progress);
+            const auto r = exportTrim({clip, to, 2.7, 5.5, std::move(muted), separate}, progress, go);
             CHECK(std::abs(r.start - 2) < 0.001 && std::abs(r.seconds - 3.5) < 0.04 && progress == 1);
             Read t = readAll(to);
             CHECK(t.video.size() == 105);
@@ -308,7 +344,7 @@ int wmain(int argc, wchar_t** argv) {
 
         // Volumes: the ready mix no longer fits, so one is made. The separate tracks stay as recorded.
         const auto trimAt = [&](std::vector<bool> muted, bool separate, std::vector<float> volume) {
-            exportTrim({clip, to, 2.7, 5.5, std::move(muted), separate, std::move(volume)}, progress);
+            exportTrim({clip, to, 2.7, 5.5, std::move(muted), separate, std::move(volume)}, progress, go);
             Read r = readAll(to);
             CHECK(r.video.size() == 105 && std::equal(r.video.begin(), r.video.end(), all.video.begin() + 2 * kFps));
             return r;
@@ -348,6 +384,7 @@ int wmain(int argc, wchar_t** argv) {
         CHECK(!copied(2));
 
         filmstrip(clip);
+        pausedThumbnails(clip);
 
         // A clip from before the mix existed: only separate tracks, so it is made here.
         const fs::path old = dir / L"old.mp4";
@@ -369,13 +406,12 @@ int wmain(int argc, wchar_t** argv) {
             }
             mux.finish();
         }
-        exportTrim({old, to, 2.7, 5.5, {false, false}, false}, progress);
+        exportTrim({old, to, 2.7, 5.5, {false, false}, false}, progress, go);
         t = readAll(to);
         CHECK(t.audio.size() == 1);
         heard(t.audio[0], true, true);
 
         // From 2.7 s exactly: the tones land at 0.3-1.3 s and 1.3-2.3 s.
-        const std::atomic<bool> go{false}, stop{true};
         for (const bool av1 : {false, true})
         for (const int64_t limit : {90'000, 150'000, 400'000}) {
             const auto r = exportSized({clip, to, 2.7, 5.5, {false, false}, true}, limit, progress, go, av1);
@@ -435,6 +471,25 @@ int wmain(int argc, wchar_t** argv) {
             const int at = 50 * p.width / from->width;
             CHECK(std::abs(firstPixel(to, at, at) - (50 + 50 + 81 * 3) % 256) < 12);  // the same picture as above
         }
+        // The file has the size and rate that were promised, also for shapes that don't come out even, and at 75 fps.
+        for (const auto [w, h] : {std::pair{640, 270}, {270, 640}}) {
+            const fs::path odd = dir / L"odd.mp4";
+            makeClip(odd, w, h, 75);
+            const auto r = exportYouTube({odd, to, 2, 4, {false, false}, false}, progress, go);
+            const MediaFile file(to);
+            const AVCodecParameters* made = file.video()->codecpar;
+            const auto p = planYouTube(w, h, 75);
+            SIZE shown{};
+            firstPixel(to, 0, 0, &shown);
+            printf("YouTube from %dx%d: planned %dx%d, got %dx%d, decoded %ldx%ld, %s at %.4g fps\n", w, h, p.width, p.height, made->width,
+                   made->height, shown.cx, shown.cy, avcodec_get_name(made->codec_id), r.fps);
+            CHECK(shown.cx == p.width && shown.cy == p.height);
+            CHECK(made->width == p.width && made->height == p.height && r.width == p.width && r.height == p.height);
+            CHECK(p.every == 2 && std::abs(r.fps - 37.5) < 0.001 && std::abs(r.seconds - 2) < 0.001);
+            t = readAll(to);
+            CHECK(t.video.size() == 75 && std::abs(t.videoTimes.back() - 74 / 37.5) < 0.002);
+            CHECK(std::abs(level(t.audio.at(0), 500, 1.05, 1.95) - 0.3) < 0.03);
+        }
         {
             fs::remove(to);
             bool stoppedToo = false;
@@ -442,6 +497,11 @@ int wmain(int argc, wchar_t** argv) {
             CHECK(stoppedToo && !fs::exists(to) && !fs::exists(dir / L"trim.mp4.part"));
         }
         fs::remove(to);
+        for (const std::vector<float>& volume : {std::vector<float>{}, {0.5f, 1}}) {  // copied, and mixed again
+            bool stoppedToo = false;
+            try { exportTrim({clip, to, 0, 6, {}, false, volume}, progress, stop); } catch (const std::exception&) { stoppedToo = true; }
+            CHECK(stoppedToo && !fs::exists(to) && !fs::exists(dir / L"trim.mp4.part"));
+        }
         bool stopped = false;
         try { exportSized({clip, to, 0, 6, {}, false}, 400'000, progress, stop); } catch (const std::exception&) { stopped = true; }
         CHECK(stopped && !fs::exists(to) && !fs::exists(dir / L"trim.mp4.part"));
@@ -449,7 +509,7 @@ int wmain(int argc, wchar_t** argv) {
             CHECK(!e.path().filename().native().starts_with(L"ClipsAndSnips-export-" + std::to_wstring(GetCurrentProcessId())));
 
         bool threw = false;
-        try { exportTrim({clip, to, 5, 4, {}, false}, progress); } catch (const std::exception&) { threw = true; }
+        try { exportTrim({clip, to, 5, 4, {}, false}, progress, go); } catch (const std::exception&) { threw = true; }
         CHECK(threw);
         CHECK(!fs::exists(dir / L"trim.mp4.part"));
     } catch (const std::exception& e) {
