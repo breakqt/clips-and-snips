@@ -1,5 +1,6 @@
 #include "browser_ui.h"
 #include "app_icon.h"
+#include "audio_mix.h"
 #include "audio_wasapi.h"
 #include "clip_library.h"
 #include "config.h"
@@ -1621,7 +1622,10 @@ private:
         keys();
         const ImGuiViewport* vp = ImGui::GetMainViewport();
         // A small window needs the room for the timeline. Only when it gets there, so the button still works.
-        if (const bool roomy = vp->Size.x >= 1100 * scale_; roomy != roomy_) roomy_ = railOpen_ = roomy;
+        if (const bool roomy = vp->Size.x >= 1100 * scale_; roomy != roomy_) {
+            roomy_ = roomy;
+            if (!roomy) railOpen_ = false;
+        }
         ImGui::SetNextWindowPos(vp->Pos);
         ImGui::SetNextWindowSize(vp->Size);
         ImGui::Begin("main", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
@@ -2694,10 +2698,18 @@ private:
         const float gap = ImGui::GetStyle().ItemSpacing.x;
         return (iconWidth() + gap) * 3 + ImGui::CalcTextSize((clock(player_->duration()) + " / " + clock(player_->duration())).c_str()).x + gap;
     }
-    float trimWidth() const {
+    static std::string tenths(double seconds) {
+        char buf[32];
+        snprintf(buf, sizeof buf, "%.1fs", seconds);
+        return buf;
+    }
+    float trimButtonsWidth() const {
         const ImGuiStyle& s = ImGui::GetStyle();
-        return ImGui::CalcTextSize("InOutLengthReset trim?").x + ImGui::CalcTextSize(timestamp(player_->duration()).c_str()).x * 3 +
-               5 * scale_ * 3 + 14 * scale_ * 3 + s.FramePadding.x * 4 + s.ItemSpacing.x;
+        return ImGui::CalcTextSize("Reset trim").x + ImGui::CalcTextSize("?").x + s.FramePadding.x * 2 + s.ItemSpacing.x;
+    }
+    // At its widest, but without the ends of the trim, which only show during a drag and where they fit.
+    float trimWidth() const {
+        return ImGui::CalcTextSize("Trim:").x + 5 * scale_ + ImGui::CalcTextSize(tenths(player_->duration()).c_str()).x + 14 * scale_ + trimButtonsWidth();
     }
 
     void drawPreview() {
@@ -2752,22 +2764,33 @@ private:
         dl->AddText({at.x + ImGui::CalcTextSize(now.c_str()).x, y}, kMauve, (" / " + clock(player_->duration())).c_str());
     }
 
-    // Where the trim starts and ends, how long that is, and what to do about it.
+    // How long the trim is and what to do about it, at the right. While a handle is dragged, also where it starts and ends.
     void drawTrim() {
-        const float value = ImGui::CalcTextSize(timestamp(player_->duration()).c_str()).x, space = 5 * scale_, gap = 14 * scale_;
-        const auto readout = [&](const char* name, double t, const char* tip) {
-            const ImVec2 at = ImGui::GetCursorScreenPos();
-            const float text = ImGui::CalcTextSize(name).x, y = at.y + ImGui::GetStyle().FramePadding.y;
-            ImGui::Dummy({text + space + value, ImGui::GetFrameHeight()});
-            ImGui::SetItemTooltip("%s", tip);
-            ImDrawList* dl = ImGui::GetWindowDrawList();
-            dl->AddText({at.x, y}, kMauve, name);
-            dl->AddText({at.x + text + space, y}, kText, timestamp(t).c_str());
-            ImGui::SameLine(0, gap);
+        const float space = 5 * scale_, gap = 14 * scale_, room = ImGui::GetContentRegionAvail().x - trimButtonsWidth();
+        using Parts = std::vector<std::pair<const char*, std::string>>;
+        const auto width = [&](const Parts& parts) {
+            float w = 0;
+            for (const auto& [name, value] : parts) w += ImGui::CalcTextSize(name).x + space + ImGui::CalcTextSize(value.c_str()).x + gap;
+            return w;
         };
-        readout("In", in_, "Where the export starts. I sets it to the picture that shows.");
-        readout("Out", out_, "Where the export ends. O sets it to the picture that shows.");
-        readout("Length", out_ - in_, "What the trim keeps");
+        Parts parts{{"Trim:", tenths(out_ - in_)}};
+        if (dragging_ > 1)
+            if (const Parts all{{"In", timestamp(in_)}, {"Out", timestamp(out_)}, {"Length", timestamp(out_ - in_)}}; width(all) <= room) parts = all;
+        const float wide = width(parts);
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::floor(std::max(0.f, room - wide)));
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        ImGui::Dummy({wide - gap, ImGui::GetFrameHeight()});
+        ImGui::SetItemTooltip("What the trim keeps: %s to %s.\nI and O set the start and end to the picture that shows.", timestamp(in_).c_str(), timestamp(out_).c_str());
+        float x = at.x;
+        for (const auto& [name, value] : parts) {
+            const float y = at.y + ImGui::GetStyle().FramePadding.y;
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            dl->AddText({x, y}, kMauve, name);
+            x += ImGui::CalcTextSize(name).x + space;
+            dl->AddText({x, y}, kText, value.c_str());
+            x += ImGui::CalcTextSize(value.c_str()).x + gap;
+        }
+        ImGui::SameLine(0, gap);
         ImGui::BeginDisabled(in_ <= 0 && out_ >= player_->duration());
         if (ImGui::Button("Reset trim")) resetTrim();
         ImGui::EndDisabled();
@@ -2923,16 +2946,15 @@ private:
     }
 
     // The rows below the filmstrip. Mix is the preview as a whole; the others are the clip's own tracks.
-    static constexpr int kMix = -1, kNone = -2;  // the second: not in this clip
+    static constexpr int kMix = -1, kNone = -2;  // the second: not in this clip, and never in rows()
     struct Row {
         std::string name;
         int track;
     };
     std::vector<Row> rows() const {
         std::vector<Row> out{{"Mix", kMix}, {"Game", kNone}, {"Discord", kNone}, {"Mic", kNone}};
-        if (!player_) return out;
         std::vector<int> rest;
-        for (int i = 0; i < int(player_->tracks().size()); ++i) {
+        for (int i = 0; player_ && i < int(player_->tracks().size()); ++i) {
             const std::string& title = player_->tracks()[size_t(i)].title;
             const size_t slot = title == "Game" ? 1 : title == "Discord" ? 2 : title == "Microphone" ? 3 : 0;
             if (slot && out[slot].track == kNone) out[slot].track = i;
@@ -2941,33 +2963,45 @@ private:
         // Others keep their names: the PC's whole sound, or whatever a file from elsewhere has.
         for (const int i : rest) {
             const std::string& title = player_->tracks()[size_t(i)].title;
-            const Row row{title == "System audio" ? "System" : shortened(wide(title), 24), i};
+            const Row row{title == "System audio" ? "System" : title == kMixTitle ? "Game+Mic" : shortened(wide(title), 24), i};
             const auto free = std::find_if(out.begin(), out.end(), [](const Row& r) { return r.track == kNone; });
             if (free != out.end()) *free = row;
             else out.push_back(row);
         }
+        std::erase_if(out, [](const Row& r) { return r.track == kNone; });
         return out;
     }
 
+    // Which of the usual tracks the clip lacks. Empty if none, or if they may be mixed into one.
+    std::string missingTracks() const {
+        const auto& tracks = player_->tracks();
+        if (tracks.empty()) return "No sound in this clip";
+        const auto has = [&](const char* title) { return std::any_of(tracks.begin(), tracks.end(), [&](const auto& t) { return t.title == title; }); };
+        if (has(kMixTitle)) return "";
+        const bool discord = has("Discord"), mic = has("Microphone");
+        return discord && mic ? "" : discord ? "No Mic track" : mic ? "No Discord track" : "No Discord or Mic track";
+    }
+
+    // Room for the longest name in the column before the timeline.
+    float trackNameWidth(const std::vector<Row>& rows) const {
+        float widest = 0;
+        for (const Row& r : rows) widest = std::max(widest, ImGui::CalcTextSize(r.name.c_str()).x);
+        return std::floor(std::clamp(widest + 12 * scale_, kTrackName * scale_, 200 * scale_));
+    }
+
     // Mute, solo, volume and meter of a row, in the column before the timeline.
-    void drawTrackControls(const Row& r, float left, float width, float top, float height) {
+    void drawTrackControls(const Row& r, float left, float name, float width, float top, float height) {
         auto& tracks = player_->tracks();
-        const bool mix = r.track == kMix, none = r.track == kNone;
+        const bool mix = r.track == kMix;
         const size_t track = size_t(std::max(r.track, 0));
-        const bool muted = mix ? silent_ : !none && tracks[track].muted;
+        const bool muted = mix ? silent_ : tracks[track].muted.load();
         const float size = std::floor(std::min(20 * scale_, height)), y = std::floor(top + (height - size) / 2);
-        const float mute = left + std::floor(kTrackName * scale_), solo = mute + size + std::floor(3 * scale_);
-        textLine(left, top + (height - ImGui::GetTextLineHeight()) / 2, mute - 4 * scale_, none || muted ? faded(kMauve, 110) : kText, r.name);
-        if (none) {
-            ImGui::SetCursorScreenPos({left, top});
-            ImGui::Dummy({mute - left, height});
-            ImGui::SetItemTooltip("This clip has no such track.");
-        }
+        const float mute = left + name, solo = mute + size + std::floor(3 * scale_);
+        textLine(left, top + (height - ImGui::GetTextLineHeight()) / 2, mute - 4 * scale_, muted ? faded(kMauve, 110) : kText, r.name);
 
         ImDrawList* dl = ImGui::GetWindowDrawList();
         ImGui::PushID(r.name.c_str());
         ImGui::PushID(r.track);
-        ImGui::BeginDisabled(none);
         const auto toggle = [&](const char* letter, float x, bool on, bool usable, const char* tip) {
             ImGui::SetCursorScreenPos({x, y});
             ImGui::BeginDisabled(!usable);
@@ -2989,33 +3023,32 @@ private:
             if (toggle("S", solo, false, solo_ >= 0, "End solo: hear all tracks again") && solo_ >= 0) toggleSolo(size_t(solo_));
         } else {
             const bool alone = solo_ == r.track;
-            if (toggle("M", mute, muted, !none, muted ? "Unmute, in the preview and the export" : "Mute, in the preview and the export")) setMuted(track, !muted);
+            if (toggle("M", mute, muted, true, muted ? "Unmute, in the preview and the export" : "Mute, in the preview and the export")) setMuted(track, !muted);
             if (toggle("S", solo, alone, tracks.size() > 1, alone ? "End solo" : "Solo: mute all other tracks, in the preview and the export")) toggleSolo(track);
         }
 
         const float from = solo + size + std::floor(8 * scale_), room = left + width - from;
         ImGui::SetCursorScreenPos({from, top + std::floor((height - ImGui::GetFrameHeight()) / 2) - 2 * scale_});
-        int percent = none ? 100 : int(std::lround((mix ? volume_ : tracks[track].volume.load()) * 100));
+        int percent = int(std::lround((mix ? volume_ : tracks[track].volume.load()) * 100));
         const int before = percent;
         ImGui::BeginDisabled(muted && !mix);
-        slider("##volume", &percent, 0, mix ? 100 : 200, "%d%%", 0, none ? "\xE2\x80\x93" : nullptr, room);
+        slider("##volume", &percent, 0, mix ? 100 : 200, "%d%%", 0, nullptr, room);
         if (sliderReset()) percent = 100;
         ImGui::EndDisabled();
         ImGui::SetItemTooltip("%s", mix ? "Preview volume only. Exports aren't affected." : "For the preview and the export. At 100% the sound isn't touched.");
-        if (!none && percent != before) {
+        if (percent != before) {
             if (mix) {
                 volume_ = float(percent) / 100;
                 silent_ = false;
                 player_->setVolume(volume_);
             } else tracks[track].volume = float(percent) / 100;
         }
-        ImGui::EndDisabled();
         ImGui::PopID();
         ImGui::PopID();
         std::vector<size_t> heard;
         if (mix)
             for (size_t i = 0; i < tracks.size(); ++i) heard.push_back(i);
-        else if (!none) heard.push_back(track);
+        else heard.push_back(track);
         drawMeter(heard, from, top + height - 7 * scale_, room - sliderRoom());
     }
 
@@ -3109,7 +3142,7 @@ private:
 
     // ---- the timeline
 
-    static constexpr float kTrackName = 62;  // before a row's controls
+    static constexpr float kTrackName = 62;  // before a row's controls, at least
 
     static float rowHeight(size_t rows) { return rows <= 5 ? 36 : std::max(18.f, 180.f / float(rows)); }
     float waveHeight() const { return std::floor(rowHeight(rows().size()) * scale_); }
@@ -3135,7 +3168,10 @@ private:
 
     void drawTimeline() {
         const float w = ImGui::GetContentRegionAvail().x, h = rowsHeight();
-        const float names = std::floor(std::clamp(w * 0.22f, 270 * scale_, 320 * scale_));  // the column of names and controls
+        const auto sound = rows();
+        const float name = trackNameWidth(sound);
+        // The column of names and controls. A longer name widens it, so that the sliders keep their size.
+        const float names = std::floor(std::clamp(w * 0.22f, 270 * scale_, 320 * scale_) + name - kTrackName * scale_);
         const float grip = std::floor(12 * scale_), edge = grip + 2 * scale_;  // the handles sit outside what is kept
         const ImVec2 at = ImGui::GetCursorScreenPos();
         const double length = std::max(player_->duration(), 0.001);
@@ -3215,7 +3251,6 @@ private:
 
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const float gap = std::floor(3 * scale_), wave = waveHeight();
-        const auto sound = rows();
         dl->PushClipRect({x0, at.y}, {x1, bottom}, true);
         drawRuler(x0, span, at.y, film);
         dl->AddRectFilled({x0, film}, {x1, waves}, kPanel);
@@ -3223,7 +3258,7 @@ private:
         player_->updatePeaks();
         float top = waves + gap;
         for (const Row& r : sound) {
-            const bool off = r.track == kNone || (r.track >= 0 && player_->tracks()[size_t(r.track)].muted);
+            const bool off = r.track >= 0 && player_->tracks()[size_t(r.track)].muted;
             dl->AddRectFilled({x0, top}, {x1, top + wave}, off ? faded(kPanel, 110) : kPanel);
             drawWave(r, x0, span, top, wave);
             top += wave + gap;
@@ -3263,11 +3298,17 @@ private:
         top = waves + gap;
         const float column = names - std::floor(14 * scale_);
         for (const Row& r : sound) {
-            drawTrackControls(r, at.x, column, top, wave);
+            drawTrackControls(r, at.x, name, column, top, wave);
             top += wave + gap;
         }
         drawZoom(at.x, column, film, waves - film);
-        drawViewBar(x0, span, bottom + ImGui::GetStyle().ItemSpacing.y);
+        const float under = bottom + ImGui::GetStyle().ItemSpacing.y;
+        // Next to the bar, so that it takes no height of its own.
+        if (const std::string missing = missingTracks(); !missing.empty()) {
+            const float size = ImGui::GetFontSize() * 0.78f;
+            dl->AddText(ImGui::GetFont(), size, {at.x, std::floor(under + 4 * scale_ - size / 2)}, faded(kMauve, 170), missing.c_str());
+        }
+        drawViewBar(x0, span, under);
     }
 
     void drawRuler(float x0, float span, float top, float bottom) const {
