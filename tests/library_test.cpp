@@ -30,11 +30,13 @@ static void config() {
     c.storageLimitGB = 0.5;
     c.exportLimitMB = 9.5;
     c.exportCodec = L"av1";
+    c.copyAfterExport = false;
     c.recordCodec = L"av1";
     c.apps = {{L"C:\\Games\\A\\a.exe", L"Pok\u00e9mon", false}, {L"b.exe", L"", true}};
     const Config back = Config::parse(c.json());
     CHECK(back.clipFolder == c.clipFolder && back.apps == c.apps && back.storageLimitGB == 0.5 && back.exportLimitMB == 9.5 && back.exportCodec == L"av1");
     CHECK(Config::parse("{}").exportLimitMB == 20 && Config::parse("{}").exportCodec == L"h264");
+    CHECK(!back.copyAfterExport && Config::parse("{}").copyAfterExport);
     CHECK(back.recordCodec == L"av1" && Config::parse("{}").recordCodec == L"h264" && !back.recordsLike(Config()));
     // These four change nothing about a recording, so its buffer is kept.
     Config live;

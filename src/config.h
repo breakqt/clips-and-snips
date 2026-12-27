@@ -27,6 +27,7 @@ struct Config {
     double storageLimitGB = 0;  // 0 = never delete anything
     double exportLimitMB = 20;  // millions of bytes, for the small export
     std::wstring exportCodec = L"h264";  // or av1: sharper at the same size, but old devices can't play it
+    bool copyAfterExport = true;  // a finished Discord export goes on the clipboard
     bool saveSound = true;
     int soundVolume = 100, microphoneVolume = 100;  // percent, up to 200
     bool pauseWhenMinimized = false;

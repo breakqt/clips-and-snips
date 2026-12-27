@@ -1460,8 +1460,12 @@ private:
             if (cancel_) return;
             if (own) exportFailed_ = "Export failed: " + exportError_;
             else problem_ = "Export of " + utf8(exportFrom_.stem()) + " failed: " + exportError_;
-        } else if (own) exported_ = exportTo_;
-        else note_ = "Exported " + utf8(exportTo_.filename());
+        } else if (own) {
+            exported_ = exportTo_;
+            // If the clipboard is in use, the usual "Saved" line and the Copy file button remain.
+            if (exportingAs_ == Preset::Discord && cfg_.copyAfterExport && copyFile(wnd_, exported_))
+                exportSaid_ = "Copied \xC2\xB7 " + megabytes(result_.bytes);
+        } else note_ = "Exported " + utf8(exportTo_.filename());
     }
 
     static void normalPriority() {
@@ -3332,6 +3336,8 @@ private:
         label("Codec");
         if (const auto v = choice("##exportCodec", cfg_.exportCodec, {{L"h264", "H.264"}, {L"av1", "AV1"}})) change([&](Config& c) { c.exportCodec = *v; });
         hint("AV1 is sharper at the same size, but some older phones and PCs can't play it.");
+        bool copy = cfg_.copyAfterExport;
+        if (checkbox("Copy to clipboard when done", &copy)) change([&](Config& c) { c.copyAfterExport = copy; });
         ImGui::EndChild();
     }
 

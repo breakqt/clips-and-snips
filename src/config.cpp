@@ -66,6 +66,7 @@ Config Config::parse(const std::string& json) {
     read(o, L"storageLimitGB", c.storageLimitGB, 0, 1e6);
     read(o, L"exportLimitMB", c.exportLimitMB, 1, 4000);
     read(o, L"exportCodec", c.exportCodec);
+    read(o, L"copyAfterExport", c.copyAfterExport);
     read(o, L"saveSound", c.saveSound);
     read(o, L"soundVolume", c.soundVolume, 0, 200);
     read(o, L"microphoneVolume", c.microphoneVolume, 0, 200);
@@ -114,6 +115,7 @@ std::string Config::json() const {
     s += "  \"storageLimitGB\": " + num(storageLimitGB) + ",\n";
     s += "  \"exportLimitMB\": " + num(exportLimitMB) + ",\n";
     s += "  \"exportCodec\": " + jsonText(exportCodec) + ",\n";
+    s += std::string("  \"copyAfterExport\": ") + (copyAfterExport ? "true" : "false") + ",\n";
     s += std::string("  \"saveSound\": ") + (saveSound ? "true" : "false") + ",\n";
     s += "  \"soundVolume\": " + num(soundVolume) + ",\n";
     s += "  \"microphoneVolume\": " + num(microphoneVolume) + ",\n";
