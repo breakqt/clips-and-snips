@@ -127,13 +127,15 @@ static std::string timestamp(double t) {
     return buf;
 }
 
+// Such as "2026-07-04 4:05 PM", for display only. The day is always the first 10 characters.
 static std::string localTime(fs::file_time_type time) {
     const auto ticks = uint64_t(time.time_since_epoch().count());  // the same as a FILETIME's
     const FILETIME f{DWORD(ticks), DWORD(ticks >> 32)};
     SYSTEMTIME utc, t;
     if (!FileTimeToSystemTime(&f, &utc) || !SystemTimeToTzSpecificLocalTime(nullptr, &utc, &t)) return "";
     char buf[32];
-    snprintf(buf, sizeof buf, "%04d-%02d-%02d %02d:%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute);
+    snprintf(buf, sizeof buf, "%04d-%02d-%02d %d:%02d %s", t.wYear, t.wMonth, t.wDay, t.wHour % 12 ? t.wHour % 12 : 12, t.wMinute,
+             t.wHour < 12 ? "AM" : "PM");
     return buf;
 }
 
