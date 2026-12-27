@@ -117,12 +117,13 @@ static std::string localTime(fs::file_time_type time) {
     return buf;
 }
 
-// What a small export came out as, and what fitting it took.
+// What an encoded export came out as, and what fitting it took if it had a limit.
 static std::string encodeDetails(const TrimResult& r) {
     char buf[96];
     snprintf(buf, sizeof buf, "%dx%d at %.4g fps  \xC2\xB7  %.2f Mbps %s", r.width, r.height, r.fps, double(r.videoRate) / 1e6,
-             r.av1 ? "AV1" : "H.264");
+             r.av1 ? "AV1" : r.hevc ? "HEVC" : "H.264");
     std::string text = buf;
+    if (!r.firstTarget) return text;
     if (r.retries) {
         snprintf(buf, sizeof buf, "  \xC2\xB7  %d %s, target cut from %.2f to %.2f Mbps", r.retries, r.retries == 1 ? "retry" : "retries",
                  double(r.firstTarget) / 1e6, double(r.lastTarget) / 1e6);
@@ -321,7 +322,7 @@ public:
 
     ~Browser() {
         ShowWindow(wnd_, SW_HIDE);
-        cancel_ = true;  // stops a small export; a lossless one takes a moment, so it finishes
+        cancel_ = true;  // stops one that encodes; a lossless one takes a moment, so it finishes
         if (exportThread_.joinable()) exportThread_.join();
         SetWindowLongPtrW(wnd_, GWLP_USERDATA, 0);
         unwatchFolder();
@@ -715,7 +716,7 @@ private:
         const Config old = std::exchange(cfg_, std::move(next));
         configProblem_.clear();
         limitBytes_ = exportLimit(cfg_);
-        if (old.exportCodec != cfg_.exportCodec) av1_ = cfg_.exportCodec == L"av1";
+        av1_ = cfg_.exportCodec == L"av1";
         try {
             if (old.clipFolder != cfg_.clipFolder) openFolder(recorderFolder(file_, cfg_));
         } catch (const std::exception& e) {
@@ -1066,19 +1067,24 @@ private:
         if (hit(ImGuiKey_Escape)) close();
     }
 
+    enum class Preset { Original, Discord, YouTube };  // copied as it is, under the size limit, at least 1440p
+
     // An unused name in the folder for exports.
-    fs::path exportPath(bool sized) const {
-        return ClipLibrary::exportPath(library_.root(), library_.root() / selected_, sized ? wide(limitText()) + (av1_ ? L" AV1" : L"") : L"trim");
+    fs::path exportPath(Preset preset) const {
+        const std::wstring suffix = preset == Preset::Original  ? L"trim"
+                                    : preset == Preset::YouTube ? L"YouTube"
+                                                                : wide(limitText()) + (av1_ ? L" AV1" : L"");
+        return ClipLibrary::exportPath(library_.root(), library_.root() / selected_, suffix);
     }
 
-    void saveAs(bool sized) {
+    void saveAs(Preset preset) {
         if (!player_ || exporting_) return;
         const auto failed = [&](const std::string& why) {
             exported_.clear();
             problem_ = "Export failed: " + why;
         };
         try {
-            const fs::path usual = exportPath(sized);
+            const fs::path usual = exportPath(preset);
             com_ptr<IFileSaveDialog> d;
             check(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(d.put())), "open the save dialog");
             FILEOPENDIALOGOPTIONS options = 0;
@@ -1099,14 +1105,14 @@ private:
             std::error_code ec;
             if (lower(to.extension()) != L".mp4") return failed("the name has to end in .mp4");
             if (fs::equivalent(to, library_.root() / selected_, ec)) return failed("that is the clip itself; pick another name");
-            startExport(sized, to);
+            startExport(preset, to);
         } catch (const std::exception& e) {
             failed(e.what());
         }
     }
 
     // to: empty = the usual folder and name.
-    void startExport(bool sized, const fs::path& to = {}) {
+    void startExport(Preset preset, const fs::path& to = {}) {
         if (exporting_) return;
         if (exportThread_.joinable()) exportThread_.join();
         TrimJob job;
@@ -1124,18 +1130,20 @@ private:
         progress_ = 0;
         exportError_.clear();
         cancel_ = false;
-        exportingSmall_ = sized;
+        exportingAs_ = preset;
         try {
-            job.to = to.empty() ? exportPath(sized) : to;
+            job.to = to.empty() ? exportPath(preset) : to;
             exporting_ = true;
             // A running game goes first. The window keeps up, being the higher thread of the two.
-            if (sized) {
+            if (preset != Preset::Original) {
                 SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
                 SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
             }
-            exportThread_ = std::thread([this, job, sized, av1 = av1_, limit = limitBytes_, h = wnd_] {
+            exportThread_ = std::thread([this, job, preset, av1 = av1_, limit = limitBytes_, h = wnd_] {
                 try {
-                    result_ = sized ? exportSized(job, limit, progress_, cancel_, av1) : exportTrim(job, progress_);
+                    result_ = preset == Preset::Original  ? exportTrim(job, progress_)
+                              : preset == Preset::YouTube ? exportYouTube(job, progress_, cancel_)
+                                                          : exportSized(job, limit, progress_, cancel_, av1);
                 } catch (const std::exception& e) {
                     exportError_ = e.what();
                 }
@@ -1196,7 +1204,23 @@ private:
         return {text + early, "A lossless cut can only start on a keyframe,\nso it begins a little before your mark."};
     }
 
-    Forecast smallForecast() const {
+    bool anySound() const {
+        const auto& tracks = player_->tracks();
+        return std::any_of(tracks.begin(), tracks.end(), [](const auto& t) { return !t.muted; });
+    }
+
+    Forecast youTubeForecast() const {
+        const SIZE s = player_->size();
+        const auto p = planYouTube(s.cx, s.cy, player_->frameRate());
+        const auto bytes = int64_t(double(p.videoRate + (anySound() ? p.audioRate : 0)) * (out_ - in_) / 8);
+        char buf[64];
+        snprintf(buf, sizeof buf, "%d\xC3\x97%d \xC2\xB7 %d fps \xC2\xB7 ~", p.width, p.height, p.fps);
+        const std::string text = outputLabel() + buf + megabytes(bytes);
+        snprintf(buf, sizeof buf, "The clip is %ld\xC3\x97%ld. Encoded at %.0f Mbps.", s.cx, s.cy, double(p.videoRate) / 1e6);
+        return {text, buf};
+    }
+
+    Forecast discordForecast() const {
         const SIZE s = player_->size();
         const auto p = planSized(s.cx, s.cy, player_->frameRate(), player_->videoRate(in_, out_), out_ - in_, limitBytes_, av1_);
         char buf[64];
@@ -1204,9 +1228,7 @@ private:
             snprintf(buf, sizeof buf, "Too long for %g MB \xC2\xB7 trim it first", double(limitBytes_) / 1e6);
             return {buf, ""};
         }
-        const auto& tracks = player_->tracks();
-        const bool sound = std::any_of(tracks.begin(), tracks.end(), [](const auto& t) { return !t.muted; });
-        const auto bytes = int64_t(double(p->videoRate + (sound ? p->audioRate : 0)) * (out_ - in_) / 8);
+        const auto bytes = int64_t(double(p->videoRate + (anySound() ? p->audioRate : 0)) * (out_ - in_) / 8);
         // Resolution and frame rate only show when the export lowers them.
         std::string text = outputLabel(), detail;
         if (p->width < s.cx || p->height < s.cy) {
@@ -1840,9 +1862,9 @@ private:
         if (exporting_) {
             const float cancelWidth = ImGui::CalcTextSize("Cancel").x + ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetStyle().ItemSpacing.x;
             ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32_WHITE);  // it runs over the brown
-            ImGui::ProgressBar(progress_, {exportingSmall_ ? -cancelWidth : -1, 0});
+            ImGui::ProgressBar(progress_, {exportingAs_ != Preset::Original ? -cancelWidth : -1, 0});
             ImGui::PopStyleColor();
-            if (exportingSmall_) {
+            if (exportingAs_ != Preset::Original) {
                 ImGui::SameLine();
                 if (ImGui::Button("Cancel")) cancel_ = true;
             }
@@ -1857,7 +1879,7 @@ private:
         }
     }
 
-    std::string exportDetails() const { return utf8(exported_.native()) + (exportingSmall_ ? "\n" + encodeDetails(result_) : ""); }
+    std::string exportDetails() const { return utf8(exported_.native()) + (exportingAs_ != Preset::Original ? "\n" + encodeDetails(result_) : ""); }
 
     // What to do with the open clip's last export.
     void drawExported() {
@@ -1937,25 +1959,16 @@ private:
     }
 
     void drawExport(int unmuted) {
-        const float all = ImGui::GetContentRegionAvail().x, second = ImGui::GetCursorPosX() + std::floor(all / 2);
+        const float all = ImGui::GetContentRegionAvail().x;
         heading("Export & sharing");
 
-        checkbox("Compress", &small_);
-        ImGui::SetItemTooltip("Export to under %g MB, for Discord and the like.\nOff: lossless, the video is copied as it is.", double(limitBytes_) / 1e6);
-        if (small_) {
-            if (ImGui::RadioButton("H.264", !av1_)) av1_ = false;
-            ImGui::SetItemTooltip("Plays almost everywhere.");
-            ImGui::SameLine(second);
-            if (ImGui::RadioButton("AV1", av1_)) av1_ = true;
-            ImGui::SetItemTooltip("Sharper at the same size, but some older\nphones and PCs can't play it.");
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted("Target size");
-            ImGui::SameLine(second);
-            ImGui::SetNextItemWidth(-FLT_MIN);
-            // The same setting as in the Settings tab.
-            if (const auto v = number("##target", cfg_.exportLimitMB, {10, 20, 50, 100}, "%g MB"))
-                if (!change([&](Config& c) { c.exportLimitMB = *v; })) problem_ = settingsProblem_;
-        } else {
+        if (ImGui::RadioButton("Original", preset_ == Preset::Original)) preset_ = Preset::Original;
+        ImGui::SetItemTooltip("Lossless: the video is copied as it is.");
+        if (ImGui::RadioButton("Discord", preset_ == Preset::Discord)) preset_ = Preset::Discord;
+        ImGui::SetItemTooltip("Under %g MB, in %s. Both can be changed in Settings.", double(limitBytes_) / 1e6, av1_ ? "AV1" : "H.264");
+        if (ImGui::RadioButton("YouTube (1440p)", preset_ == Preset::YouTube)) preset_ = Preset::YouTube;
+        ImGui::SetItemTooltip("Scaled up to 1440p if the clip is smaller,\nso YouTube gives it a better codec.");
+        if (preset_ == Preset::Original) {
             ImGui::BeginDisabled(unmuted < 2);
             checkbox("Keep separate tracks", &separate_);
             ImGui::EndDisabled();
@@ -1963,10 +1976,12 @@ private:
                                   "On: the same, followed by each track on its own\nas it was recorded, for editing.");
         }
 
-        drawForecast(small_ ? smallForecast() : losslessForecast(unmuted));
+        drawForecast(preset_ == Preset::Original  ? losslessForecast(unmuted)
+                     : preset_ == Preset::Discord ? discordForecast()
+                                                  : youTubeForecast());
         ImGui::BeginDisabled(exporting_);
-        if (brownButton("Export", {all, std::floor(ImGui::GetFrameHeight() * 1.2f)})) startExport(small_);
-        if (ImGui::Button("Save as\xE2\x80\xA6", {all, 0})) later_ = [this] { saveAs(small_); };
+        if (brownButton("Export", {all, std::floor(ImGui::GetFrameHeight() * 1.2f)})) startExport(preset_);
+        if (ImGui::Button("Save as\xE2\x80\xA6", {all, 0})) later_ = [this] { saveAs(preset_); };
         drawExported();
         ImGui::EndDisabled();
     }
@@ -2098,7 +2113,7 @@ private:
         }
 
         // Dimmed: what the export leaves out. Less so: what a lossless one adds in front, back to the keyframe.
-        const float xi = x(in_), xo = x(out_), xk = small_ ? xi : x(snapToKeyframe(player_->keyframes(), in_));
+        const float xi = x(in_), xo = x(out_), xk = preset_ != Preset::Original ? xi : x(snapToKeyframe(player_->keyframes(), in_));
         // Darker than the rows, so that it also shows where they are empty.
         static constexpr ImU32 kShade = IM_COL32(0x14, 0x11, 0x19, 255);
         dl->AddRectFilled({x0, film}, {xk, bottom}, faded(kShade, 205));
@@ -2242,9 +2257,6 @@ private:
         ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), right - 300 * scale_));
         const double most = std::log(player_->duration() / shortestView());
         ImGui::BeginDisabled(!(most > 0));
-        if (ImGui::Button("Fit")) setView(player_->duration(), 0, 0);
-        ImGui::SetItemTooltip("Show the whole clip");
-        ImGui::SameLine();
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted("Zoom");
         ImGui::SameLine();
@@ -2643,7 +2655,7 @@ private:
     }
 
     void drawExportCard(float width) {
-        card("Small exports", width);
+        card("Discord exports", width);
         label("Size limit");
         if (const auto v = number("##exportLimit", cfg_.exportLimitMB, {10, 20, 50, 100}, "%g MB")) change([&](Config& c) { c.exportLimitMB = *v; });
         label("Codec");
@@ -2865,7 +2877,8 @@ private:
     std::atomic<bool> exportDone_{false};
     std::atomic<float> progress_{0};
     std::atomic<bool> cancel_{false};
-    bool exportingSmall_ = false, small_ = false, av1_;  // the first: the export that runs or ran last
+    Preset preset_ = Preset::Original, exportingAs_ = Preset::Original;  // the second: the export that runs or ran last
+    bool av1_;                                                           // these two are the settings, for Discord
     int64_t limitBytes_;
     TrimResult result_;        // these two belong to the export until exportDone_
     std::string exportError_;

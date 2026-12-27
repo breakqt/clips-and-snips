@@ -10,6 +10,7 @@ struct EncoderConfig {
     int64_t bitrate = 0;  // 0 = pick from size and fps
     std::string force;    // e.g. "libx264"; empty = auto-detect
     std::string prefer;   // e.g. "av1": tried first on the game's GPU, then the usual order
+    bool fromMemory = false;  // for an export: pictures come as NV12 in system memory, and x264 isn't capped
 };
 
 class Encoder {
@@ -22,6 +23,8 @@ public:
 
     // fresh = convert the newest picture; otherwise repeat the previous one.
     void encode(Converter& conv, bool fresh, int64_t pts, const Sink& sink);
+    // With fromMemory instead: an NV12 picture of the encoder's size, its pts set; nullptr at the end.
+    void encode(AVFrame* picture, const Sink& sink) { send(picture, sink); }
     void flush(const Sink& sink);
 
     const AVCodecContext* codec() const { return ctx_.get(); }

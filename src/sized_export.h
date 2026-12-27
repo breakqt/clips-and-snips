@@ -19,3 +19,10 @@ std::optional<SizedPlan> planSized(int width, int height, int fps, int64_t sourc
 // mark, unlike a lossless trim. The unmuted tracks become one. Throws if cancelled.
 TrimResult exportSized(const TrimJob& job, int64_t limit, std::atomic<float>& progress, const std::atomic<bool>& cancel,
                        bool av1 = false);
+
+// At least 1440 lines at the clip's own rate, because YouTube gives those its better codecs.
+SizedPlan planYouTube(int width, int height, int fps);
+
+// Encodes the trim again on the GPU, in one pass, as planYouTube says. Starts exactly at the
+// mark. The unmuted tracks become one. Throws if cancelled.
+TrimResult exportYouTube(const TrimJob& job, std::atomic<float>& progress, const std::atomic<bool>& cancel);

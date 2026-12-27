@@ -1,4 +1,5 @@
 #include "sized_export.h"
+#include "encoder.h"
 #include "muxer.h"
 #include "text.h"
 #include <algorithm>
@@ -42,6 +43,19 @@ std::optional<SizedPlan> planSized(int width, int height, int fps, int64_t sourc
     return p;
 }
 
+SizedPlan planYouTube(int width, int height, int fps) {
+    SizedPlan p;
+    p.fps = std::max(1, fps);
+    const double k = std::max(1.0, 1440.0 / std::max(1, std::min(width, height)));
+    p.width = std::max(2, int(std::lround(width * k / 2)) * 2);
+    p.height = std::max(2, int(std::lround(height * k / 2)) * 2);
+    // YouTube asks for 24 Mbps at 1440p60. More for more pixels, which gives 54 at 4K60 (it asks for 53 to 68).
+    p.videoRate = int64_t(24e6 * std::max(1.0, double(p.width) * p.height / (2560.0 * 1440.0)));
+    p.audioRate = 192'000;  // as recorded. YouTube asks for 384, but FFmpeg's AAC encoder can hang at that.
+    p.quality = 1;
+    return p;
+}
+
 namespace {
 
 // x264's notes from the first pass, gone when this is.
@@ -56,6 +70,8 @@ struct TempFolder {
         fs::remove_all(path, ignored);
     }
 };
+
+constexpr int kOnGpu = 0;  // instead of a pass of x264 or SVT-AV1: the only pass, by the GPU's encoder
 
 class SizedVideo {
 public:
@@ -81,8 +97,9 @@ public:
         dec->pkt_timebase = v->time_base;
         dec->thread_count = 0;
         ffcheck(avcodec_open2(dec.get(), codec, nullptr), "open video decoder");
-        openEncoder(pass, rate, stats);
-        if (ready) ready(enc_.get());
+        if (pass == kOnGpu) openGpu(rate);
+        else openEncoder(pass, rate, stats);
+        if (ready) ready(gpu_ ? gpu_->codec() : enc_.get());
 
         const double tb = av_q2d(v->time_base), half = 0.5 / plan_.fps;
         int64_t last = -1;
@@ -123,9 +140,25 @@ public:
         frames_ = last + 1;
         encode(nullptr, 0, sink);
         enc_.reset();  // completes the notes for the next pass
+        gpu_.reset();
     }
 
 private:
+    void openGpu(int64_t rate) {
+        com_ptr<ID3D11Device> dev;  // only says which GPU to try first
+        for (const auto type : {D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP})
+            if (!dev) D3D11CreateDevice(nullptr, type, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, dev.put(), nullptr, nullptr);
+        if (!dev) throw std::runtime_error("no graphics device");
+        EncoderConfig cfg;
+        cfg.width = plan_.width;
+        cfg.height = plan_.height;
+        cfg.fps = plan_.fps;
+        cfg.bitrate = rate;
+        cfg.prefer = "av1";
+        cfg.fromMemory = true;
+        gpu_ = Encoder::open(dev.get(), cfg, [](const std::string&) {});
+    }
+
     void openEncoder(int pass, int64_t rate, const std::string& stats) {
         const AVCodec* codec = avcodec_find_encoder_by_name(av1_ ? "libsvtav1" : "libx264");
         if (!codec) throw std::runtime_error(av1_ ? "no AV1 encoder in this FFmpeg build" : "no x264 in this FFmpeg build");
@@ -157,7 +190,8 @@ private:
     }
 
     FfPtr<AVFrame> scaled(const AVFrame* f) {
-        if (f->width == plan_.width && f->height == plan_.height && f->format == AV_PIX_FMT_YUV420P) {
+        const AVPixelFormat format = gpu_ ? AV_PIX_FMT_NV12 : AV_PIX_FMT_YUV420P;
+        if (f->width == plan_.width && f->height == plan_.height && f->format == format) {
             FfPtr<AVFrame> same(av_frame_clone(f));
             if (!same) throw std::bad_alloc();
             return same;
@@ -170,7 +204,7 @@ private:
         }
         FfPtr<AVFrame> out(av_frame_alloc());
         if (!out) throw std::bad_alloc();
-        out->format = AV_PIX_FMT_YUV420P;
+        out->format = format;
         out->width = plan_.width;
         out->height = plan_.height;
         // The same colours on both sides, so only the size changes.
@@ -191,6 +225,7 @@ private:
             f->pict_type = AV_PICTURE_TYPE_NONE;  // or x264 repeats the clip's keyframes
             f->flags &= ~AV_FRAME_FLAG_KEY;
         }
+        if (gpu_) return gpu_->encode(f, [&](AVPacket* p) { if (sink) sink(p); });
         ffcheck(avcodec_send_frame(enc_.get(), f), "encode video");
         FfPtr<AVPacket> p(av_packet_alloc());
         if (!p) throw std::bad_alloc();
@@ -213,10 +248,77 @@ private:
     std::string notes_;  // AV1 only: from the first pass, for the second
     const std::atomic<bool>& cancel_;
     FfPtr<AVCodecContext> enc_;
+    std::unique_ptr<Encoder> gpu_;  // or this one
     FfPtr<SwsContext> sws_;
     double start_ = -1;
     int64_t frames_ = 0;
 };
+
+// The unmuted tracks as one.
+ExportAudio oneTrack(const TrimJob& job, MediaFile& sound, double start, int64_t rate) {
+    ExportAudio audio = loadAudio(sound, wantedAudio(sound, job.muted), start, job.out, job.volume);
+    auto& tracks = audio.tracks;
+    const AVCodecContext* only = tracks.size() == 1 ? tracks[0].in.codec : nullptr;
+    // A lone track in some other format is copied as it is.
+    if (tracks.size() > 1 || volumeChanged(job, sound) || (only && only->codec_id == AV_CODEC_ID_AAC && only->sample_rate == 48000 && only->ch_layout.nb_channels == 2)) {
+        MixedAudio mix = mixAudio(audio.copies(), rate);
+        const std::string title = tracks.size() > 1 ? kMixTitle : tracks[0].title;
+        tracks.clear();
+        audio.codecs.push_back(std::move(mix.codec));
+        tracks.push_back({{audio.codecs.back().get(), std::move(mix.packets)}, title});
+    }
+    return audio;
+}
+
+// One encode of the trim into a file. rate and pass are SizedVideo::run's.
+void writeFile(const fs::path& to, SizedVideo& video, const SizedPlan& plan, int pass, int64_t rate, const std::string& stats,
+               std::vector<ExportTrack>& tracks, TrimResult& result, const std::function<void(float)>& progress) {
+    std::unique_ptr<Muxer> mux;
+    std::vector<AudioStreamInfo> info;
+    for (auto& t : tracks) {
+        info.push_back({t.in.codec, t.title});
+        t.next = 0;
+    }
+    const double tick = double(plan.every) / plan.fps;
+    const auto writeAudio = [&](double until) {  // seconds into the export
+        for (size_t i = 0; i < tracks.size(); ++i) {
+            ExportTrack& t = tracks[i];
+            const AVRational tb = t.in.codec->time_base;
+            const int64_t zero = std::llround(video.start() / av_q2d(tb));
+            for (; t.next < t.in.packets.size(); ++t.next) {
+                const AVPacket* p = t.in.packets[t.next].get();
+                if (double(p->pts - zero) * av_q2d(tb) > until) break;
+                if (p->pts < zero) continue;
+                FfPtr<AVPacket> q(av_packet_clone(p));  // the next try needs the original
+                if (!q) throw std::bad_alloc();
+                q->pts = q->dts = p->pts - zero;
+                mux->write(q.get(), i + 1);
+            }
+        }
+    };
+    int64_t videoBytes = 0;
+    video.run(
+        pass, rate, stats,
+        [&](const AVCodecContext* c) {
+            result.width = c->width;
+            result.height = c->height;
+            result.fps = av_q2d(c->framerate);
+            result.av1 = c->codec_id == AV_CODEC_ID_AV1;
+            result.hevc = c->codec_id == AV_CODEC_ID_HEVC;
+            mux = std::make_unique<Muxer>(utf8(to.native()), c, info, true);
+        },
+        [&](const AVPacket* p) {
+            videoBytes += p->size;
+            writeAudio(double(p->dts) * tick);
+            mux->write(p, 0);
+        },
+        progress);
+    result.start = video.start();
+    result.seconds = double(video.frames()) * tick;
+    writeAudio(result.seconds);
+    mux->finish();
+    result.videoRate = std::llround(double(videoBytes) * 8 / result.seconds);
+}
 
 }  // namespace
 
@@ -234,17 +336,8 @@ TrimResult exportSized(const TrimJob& job, int64_t limit, std::atomic<float>& pr
     video.run(1, plan->videoRate, stats, {}, {}, [&](float p) { progress = p * 0.3f; });
     const double start = video.start(), seconds = double(video.frames()) * plan->every / plan->fps;
 
-    ExportAudio audio = loadAudio(sound, wantedAudio(sound, job.muted), start, job.out, job.volume);
+    ExportAudio audio = oneTrack(job, sound, start, plan->audioRate);
     auto& tracks = audio.tracks;
-    const AVCodecContext* only = tracks.size() == 1 ? tracks[0].in.codec : nullptr;
-    // A lone track in some other format is copied as it is.
-    if (tracks.size() > 1 || volumeChanged(job, sound) || (only && only->codec_id == AV_CODEC_ID_AAC && only->sample_rate == 48000 && only->ch_layout.nb_channels == 2)) {
-        MixedAudio mix = mixAudio(audio.copies(), plan->audioRate);
-        const std::string title = tracks.size() > 1 ? kMixTitle : tracks[0].title;
-        tracks.clear();
-        audio.codecs.push_back(std::move(mix.codec));
-        tracks.push_back({{audio.codecs.back().get(), std::move(mix.packets)}, title});
-    }
     // What the video has to share the file with, the file's own tables included.
     int64_t rest = 6000 + video.frames() * 20;
     for (const auto& t : tracks)
@@ -259,58 +352,41 @@ TrimResult exportSized(const TrimJob& job, int64_t limit, std::atomic<float>& pr
         double rate = std::min(double(plan->videoRate), room * 0.99);
         for (int tries = 0;; ++tries) {
             if (rate < 50'000) throw std::runtime_error("too long for this size; trim it first");
-            std::unique_ptr<Muxer> mux;
-            std::vector<AudioStreamInfo> info;
-            for (auto& t : tracks) {
-                info.push_back({t.in.codec, t.title});
-                t.next = 0;
-            }
-            const double tick = double(plan->every) / plan->fps;
-            const auto writeAudio = [&](double until) {  // seconds into the export
-                for (size_t i = 0; i < tracks.size(); ++i) {
-                    ExportTrack& t = tracks[i];
-                    const AVRational tb = t.in.codec->time_base;
-                    const int64_t zero = std::llround(start / av_q2d(tb));
-                    for (; t.next < t.in.packets.size(); ++t.next) {
-                        const AVPacket* p = t.in.packets[t.next].get();
-                        if (double(p->pts - zero) * av_q2d(tb) > until) break;
-                        if (p->pts < zero) continue;
-                        FfPtr<AVPacket> q(av_packet_clone(p));  // the next try needs the original
-                        if (!q) throw std::bad_alloc();
-                        q->pts = q->dts = p->pts - zero;
-                        mux->write(q.get(), i + 1);
-                    }
-                }
-            };
             result.retries = tries;
             result.lastTarget = int64_t(rate);
             if (tries == 0) result.firstTarget = result.lastTarget;
-            int64_t videoBytes = 0;
-            video.run(
-                2, int64_t(rate), stats,
-                [&](const AVCodecContext* c) {
-                    result.width = c->width;
-                    result.height = c->height;
-                    result.fps = av_q2d(c->framerate);
-                    result.av1 = c->codec_id == AV_CODEC_ID_AV1;
-                    mux = std::make_unique<Muxer>(utf8(part.native()), c, info, true);
-                },
-                [&](const AVPacket* p) {
-                    videoBytes += p->size;
-                    writeAudio(double(p->dts) * tick);
-                    mux->write(p, 0);
-                },
-                [&](float p) { progress = 0.3f + p * 0.69f; });
-            writeAudio(seconds);
-            mux->finish();
-            mux.reset();
-            result.videoRate = std::llround(double(videoBytes) * 8 / seconds);
+            writeFile(part, video, *plan, 2, int64_t(rate), stats, tracks, result, [&](float p) { progress = 0.3f + p * 0.69f; });
             const int64_t size = int64_t(fs::file_size(part));
             if (size <= limit) break;
             if (tries == 4) throw std::runtime_error("it won't fit in this size; trim it first");
             // Over: aim lower by what it missed by, and a little more.
             rate = std::min(rate * 0.97, rate - double(size - limit) * 8 / seconds * 1.1);
         }
+        fs::rename(part, job.to);
+    } catch (...) {
+        std::error_code ignored;
+        fs::remove(part, ignored);
+        throw;
+    }
+    progress = 1;
+    result.bytes = int64_t(fs::file_size(job.to));
+    return result;
+}
+
+TrimResult exportYouTube(const TrimJob& job, std::atomic<float>& progress, const std::atomic<bool>& cancel) {
+    if (job.out <= job.in) throw std::runtime_error("the end is before the start");
+    MediaFile sound(job.from);
+    const AVCodecParameters* par = sound.video()->codecpar;
+    const SizedPlan plan = planYouTube(par->width, par->height, sound.frameRate());
+    SizedVideo video(job, plan, false, cancel);
+    // The first picture can be half a frame before the mark.
+    ExportAudio audio = oneTrack(job, sound, std::max(0.0, job.in - 0.5 / plan.fps), plan.audioRate);
+
+    TrimResult result;
+    fs::path part = job.to;
+    part += L".part";
+    try {
+        writeFile(part, video, plan, kOnGpu, plan.videoRate, "", audio.tracks, result, [&](float p) { progress = p * 0.99f; });
         fs::rename(part, job.to);
     } catch (...) {
         std::error_code ignored;

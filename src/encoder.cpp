@@ -27,13 +27,13 @@ std::vector<Encoder::Candidate> Encoder::candidates(ID3D11Device* dev, const Enc
     check(own->GetDesc(&ownDesc), "GetDesc");
     const char* mine = encoderFor(ownDesc.VendorId);
 
-    if (!cfg.force.empty()) return {{cfg.force, mine && has(cfg.force, mine)}};
+    if (!cfg.force.empty()) return {{cfg.force, !cfg.fromMemory && mine && has(cfg.force, mine)}};
 
     // H.264 hardware encoders stop at 4096 pixels wide.
     const std::string base = cfg.width > 4096 || cfg.height > 4096 ? "hevc_" : "h264_";
     std::vector<Candidate> out;
-    if (mine && !cfg.prefer.empty()) out.push_back({cfg.prefer + "_" + mine, true});
-    if (mine) out.push_back({base + mine, true});
+    if (mine && !cfg.prefer.empty()) out.push_back({cfg.prefer + "_" + mine, !cfg.fromMemory});
+    if (mine) out.push_back({base + mine, !cfg.fromMemory});
 
     com_ptr<IDXGIFactory1> factory;
     check(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())), "CreateDXGIFactory1");
@@ -84,7 +84,7 @@ Encoder::Encoder(ID3D11Device* dev, const EncoderConfig& cfg, const Candidate& c
 
     int w = cfg.width, h = cfg.height;
     const bool x264 = c.codec == "libx264";
-    if (x264) {  // software is capped at 1080p60 to protect the game's CPU time
+    if (x264 && !cfg.fromMemory) {  // software is capped at 1080p60 to protect the game's CPU time
         const double s = std::min({1.0, 1920.0 / std::max(w, h), 1080.0 / std::min(w, h)});
         w = int(w * s);
         h = int(h * s);
@@ -142,7 +142,7 @@ Encoder::Encoder(ID3D11Device* dev, const EncoderConfig& cfg, const Candidate& c
         x->sw_pix_fmt = AV_PIX_FMT_NV12;
         x->hw_device_ctx = av_buffer_ref(devRef);
         x->hw_frames_ctx = av_buffer_ref(hwFrames_.get());
-    } else {
+    } else if (!cfg.fromMemory) {
         D3D11_TEXTURE2D_DESC td{};
         td.Width = w;
         td.Height = h;
@@ -204,6 +204,11 @@ FfPtr<AVFrame> Encoder::newFrame(Converter* conv) {
         f->width = ctx_->width;
         f->height = ctx_->height;
         ffcheck(av_frame_get_buffer(f.get(), 0), "frame buffer");
+        if (!nv12_) {  // fromMemory: only probing gets here
+            memset(f->data[0], 128, size_t(f->linesize[0]) * f->height);
+            memset(f->data[1], 128, size_t(f->linesize[1]) * (f->height / 2));
+            return f;
+        }
         if (conv) conv->convert(nv12_.get(), 0);
         d3dCtx_->CopyResource(staging_.get(), nv12_.get());
         D3D11_MAPPED_SUBRESOURCE m;

@@ -211,6 +211,18 @@ static void plans() {
 }
 
 // A picture for each second, in order, and closing it halfway doesn't wait for the rest.
+static void youTubePlans() {
+    const auto is = [](int w, int h, int fps, int toW, int toH, int64_t rate) {
+        const auto p = planYouTube(w, h, fps);
+        return p.width == toW && p.height == toH && p.fps == fps && p.every == 1 && p.videoRate == rate;
+    };
+    CHECK(is(1920, 1080, 60, 2560, 1440, 24'000'000));
+    CHECK(is(1920, 1080, 30, 2560, 1440, 24'000'000));
+    CHECK(is(1080, 1920, 60, 1440, 2560, 24'000'000));
+    CHECK(is(2560, 1440, 60, 2560, 1440, 24'000'000));  // already there: only encoded again
+    CHECK(is(3840, 2160, 60, 3840, 2160, 54'000'000));
+}
+
 static void filmstrip(const fs::path& clip) {
     com_ptr<ID3D11Device> dev;
     check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, dev.put(), nullptr, nullptr), "device");
@@ -251,6 +263,7 @@ int wmain(int argc, wchar_t** argv) {
         return 0;
     }
     plans();
+    youTubePlans();
     const fs::path dir = fs::temp_directory_path() / L"clipper export t\u00e9st";
     fs::remove_all(dir);
     fs::create_directories(dir);
@@ -403,6 +416,31 @@ int wmain(int argc, wchar_t** argv) {
         CHECK(std::abs(level(t.audio.at(0), 500, 0.35, 1.25) - 0.15) < 0.03 && std::abs(level(t.audio.at(0), 2000, 1.35, 2.25) - 0.6) < 0.03);
         exportSized({clip, to, 2.7, 5.5, {true, true}, false}, 400'000, progress, go);
         CHECK(readAll(to).audio.empty());
+        {  // for YouTube: scaled up, by the GPU where there is one
+            const auto r = exportYouTube({clip, to, 2.7, 5.5, {false, false}, false}, progress, go);
+            const MediaFile file(to);
+            const MediaFile source(clip);
+            const AVCodecParameters *made = file.video()->codecpar, *from = source.video()->codecpar;
+            const auto p = planYouTube(from->width, from->height, kFps);
+            printf("YouTube: %dx%d %s, %lld bps\n", r.width, r.height, avcodec_get_name(made->codec_id), r.videoRate);
+            CHECK(made->width == p.width && made->height == p.height && r.width == p.width && r.height == p.height);
+            CHECK(r.av1 == (made->codec_id == AV_CODEC_ID_AV1) && r.hevc == (made->codec_id == AV_CODEC_ID_HEVC));
+            CHECK(std::abs(r.start - 2.7) < 0.001 && std::abs(r.seconds - 2.8) < 0.001 && r.bytes == int64_t(fs::file_size(to)));
+            CHECK(file.frameRate() == kFps && progress == 1);
+            t = readAll(to);
+            CHECK(t.video.size() == 84 && t.audio.size() == 1);
+            CHECK(std::abs(*std::min_element(t.videoTimes.begin(), t.videoTimes.end())) < 0.001);
+            CHECK(std::abs(level(t.audio.at(0), 500, 0.35, 1.25) - 0.3) < 0.03 && std::abs(level(t.audio.at(0), 2000, 1.35, 2.25) - 0.3) < 0.03);
+            CHECK(level(t.audio.at(0), 500, 1.35, 2.25) < 0.01 && level(t.audio.at(0), 2000, 0.35, 1.25) < 0.01);
+            const int at = 50 * p.width / from->width;
+            CHECK(std::abs(firstPixel(to, at, at) - (50 + 50 + 81 * 3) % 256) < 12);  // the same picture as above
+        }
+        {
+            fs::remove(to);
+            bool stoppedToo = false;
+            try { exportYouTube({clip, to, 0, 6, {}, false}, progress, stop); } catch (const std::exception&) { stoppedToo = true; }
+            CHECK(stoppedToo && !fs::exists(to) && !fs::exists(dir / L"trim.mp4.part"));
+        }
         fs::remove(to);
         bool stopped = false;
         try { exportSized({clip, to, 0, 6, {}, false}, 400'000, progress, stop); } catch (const std::exception&) { stopped = true; }
