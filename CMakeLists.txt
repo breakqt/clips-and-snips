@@ -89,7 +89,7 @@ target_link_options(ClipsAndSnips PRIVATE /DELAYLOAD:d3dcompiler_47.dll)
 target_link_options(ClipsAndSnips PRIVATE $<$<CONFIG:Release>:/DEBUG> $<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
 
 # The same recorder on a command line, for tests and diagnosis.
-add_executable(ClipsAndSnips-cli src/main.cpp)
+add_executable(ClipsAndSnips-cli src/main.cpp src/hw_test.cpp)
 target_link_libraries(ClipsAndSnips-cli PRIVATE core)
 
 file(GLOB FFMPEG_DLLS
@@ -156,5 +156,7 @@ add_test(NAME export COMMAND export_test)
 add_executable(encoder_test tests/encoder_test.cpp)
 target_link_libraries(encoder_test PRIVATE core)
 add_test(NAME encoder COMMAND encoder_test)
+# Fails only if this PC can't record or export; warnings pass.
+add_test(NAME hardware COMMAND ClipsAndSnips-cli --hw-test)
 add_executable(player_test EXCLUDE_FROM_ALL tests/player_test.cpp src/player.cpp)
 target_link_libraries(player_test PRIVATE core)

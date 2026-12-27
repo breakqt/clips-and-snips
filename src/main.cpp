@@ -3,6 +3,7 @@
 #include "clip_library.h"
 #include "ff.h"
 #include "hotkey.h"
+#include "hw_test.h"
 #include "session.h"
 #include "text.h"
 #include "window_info.h"
@@ -28,6 +29,7 @@ static std::filesystem::path clipName(const std::filesystem::path& folder, const
 
 static void usage() {
     puts("ClipsAndSnips-cli --list\n"
+         "ClipsAndSnips-cli --hw-test [--bench]   check this PC's GPU, encoders and capture; opens no window\n"
          "ClipsAndSnips-cli --replay (--window TEXT | --foreground) [options]   keep the last minute, save on a hotkey\n"
          "ClipsAndSnips-cli (--window TEXT | --foreground) [options]\n\n"
          "  --window TEXT    window whose exe or title contains TEXT\n"
@@ -56,7 +58,7 @@ static void usage() {
 static int run(int argc, wchar_t** argv) {
     std::wstring find, out = L"clip.mp4", keys = L"Alt+F10", audio = L"system", mic = L"default";
     std::filesystem::path folder;
-    bool list = false, listMics = false, foreground = false, replay = false;
+    bool list = false, listMics = false, hwTest = false, bench = false, foreground = false, replay = false;
     int delay = 0, seconds = -1, keep = 60;
     EncoderConfig cfg;
     CaptureMode mode = CaptureMode::Auto;
@@ -69,6 +71,9 @@ static int run(int argc, wchar_t** argv) {
         };
         if (a == L"--list") list = true;
         else if (a == L"--list-mics") listMics = true;
+        else if (a == L"--hw-test") hwTest = true;
+        else if (a == L"--bench") bench = true;
+        else if (a == L"--hw-bench") hwTest = bench = true;
         else if (a == L"--audio") audio = next();
         else if (a == L"--mic") mic = next();
         else if (a == L"--foreground") foreground = true;
@@ -98,6 +103,7 @@ static int run(int argc, wchar_t** argv) {
             return 2;
         }
     }
+    if (hwTest) return runHwTest(bench);
     if (list) {
         for (const auto& w : listWindows()) printf("%-32s %s\n", utf8(w.exe).c_str(), utf8(w.title).c_str());
         return 0;

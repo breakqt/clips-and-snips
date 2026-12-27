@@ -59,6 +59,8 @@ SizedPlan planYouTube(int width, int height, int fps) {
     return p;
 }
 
+const char* sizedEncoder(bool av1) { return av1 ? "libsvtav1" : "libx264"; }
+
 namespace {
 
 // x264's notes from the first pass, gone when this is.
@@ -164,7 +166,7 @@ private:
     }
 
     void openEncoder(int pass, int64_t rate, const std::string& stats) {
-        const AVCodec* codec = avcodec_find_encoder_by_name(av1_ ? "libsvtav1" : "libx264");
+        const AVCodec* codec = avcodec_find_encoder_by_name(sizedEncoder(av1_));
         if (!codec) throw std::runtime_error(av1_ ? "no AV1 encoder in this FFmpeg build" : "no x264 in this FFmpeg build");
         enc_.reset(avcodec_alloc_context3(codec));
         if (!enc_) throw std::bad_alloc();

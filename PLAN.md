@@ -195,6 +195,7 @@ Files for M1: `CMakeLists.txt`, `src/main.cpp`, `src/capture_wgc.*`, `src/captur
 - **Buffer:** a unit test covers eviction and keyframe-aligned starts; Resource Monitor confirms no clip data is written before the hotkey.
 - **Sync:** record a flash-and-beep test clip and measure the offset.
 - **Overhead:** repeat the M0 comparison after M3 and M7.
+- **Another PC:** `ClipsAndSnips-cli --hw-test [--bench]`, beside the FFmpeg DLLs, prints what its GPU, encoders and capture can do. FFmpeg 9.1's NVENC needs NVIDIA driver 610.00 or newer; an older one records with x264.
 - **Not testable on this PC alone:** GPU vendors it doesn't have. Those stay marked "untested" until tried on other machines.
 
 ## Known limits

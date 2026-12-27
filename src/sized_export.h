@@ -15,6 +15,9 @@ struct SizedPlan {
 // Nothing if the clip is too long to be worth watching at this size.
 std::optional<SizedPlan> planSized(int width, int height, int fps, int64_t sourceRate, double seconds, int64_t limit, bool av1 = false);
 
+// The encoder exportSized uses. Always the processor, never the GPU.
+const char* sizedEncoder(bool av1);
+
 // Encodes the trim again so the file stays under limit bytes. Starts exactly at the
 // mark, unlike a lossless trim. The unmuted tracks become one. Throws if cancelled.
 TrimResult exportSized(const TrimJob& job, int64_t limit, std::atomic<float>& progress, const std::atomic<bool>& cancel,
