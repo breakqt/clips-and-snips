@@ -435,7 +435,7 @@ public:
             }
             finishExport();  // here as well as in draw(), which a minimized window never gets to
             const bool hidden = IsIconic(wnd_) || occluded_;
-            const bool metering = !hidden && tab_ == Tab::Settings && recorder_ && recorder_->phase == RecorderState::Buffering;
+            const bool metering = !hidden && tab_ == Tab::Settings && advanced_ && recorder_ && recorder_->phase == RecorderState::Buffering;
             if (updateMeters(metering)) busy_ = std::max(busy_, 1);
             const bool playing = player_ && player_->playing();
             if (player_ && player_->update() && player_->picture()) {
@@ -1757,7 +1757,7 @@ private:
         ImGui::SetNextWindowSize({320 * scale_, 0});
         if (ImGui::BeginPopup("recorder controls")) {
             if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
-            drawRecorderState(false);
+            drawRecorderState();
             if (ImGui::Button("Recorder settings", {-FLT_MIN, 0})) {
                 later_ = [this] { show(Tab::Settings); };
                 ImGui::CloseCurrentPopup();
@@ -1768,7 +1768,7 @@ private:
     }
 
     // The game, or why there is none, and how full the buffer is.
-    void drawRecorderState(bool primary) {
+    void drawRecorderState() {
         const RecorderState now = recorder_.value_or(RecorderState());
         if (!now.path.empty()) {
             const float icon = float(int(40 * scale_));
@@ -1789,7 +1789,7 @@ private:
                 const bool starting = nowSec() < startingUntil_;
                 const char* text = starting ? "Starting\xE2\x80\xA6###start" : "Start recorder###start";
                 ImGui::BeginDisabled(starting);
-                if (primary ? primaryButton(text) : ImGui::Button(text, {-FLT_MIN, 0})) later_ = [this] { startRecorder(); };
+                if (ImGui::Button(text, {-FLT_MIN, 0})) later_ = [this] { startRecorder(); };
                 ImGui::EndDisabled();
                 hint("It runs in the tray, also after this window is closed.");
             }
@@ -3607,40 +3607,81 @@ private:
 
     static constexpr float kSectionName = 150;  // the width of the names of the sections
 
+    // A panel slightly lighter than the window. Controls on it are lighter still.
+    template <class Draw>
+    void card(const char* id, Draw&& draw) const {
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, faded(kPanel, 130));
+        ImGui::PushStyleColor(ImGuiCol_Border, kHairline);
+        ImGui::BeginChild(id, {0, 0}, ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysAutoResize | ImGuiChildFlags_NavFlattened);
+        ImGui::PopStyleColor(2);
+        draw();
+        ImGui::EndChild();
+    }
+
     void drawSettings() {
         const float all = ImGui::GetContentRegionAvail().x, width = std::floor(std::min(all, 1040 * scale_));
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::floor((all - width) / 2));
         ImGui::BeginChild("form", {width, 0}, ImGuiChildFlags_AutoResizeY);
         if (!configProblem_.empty())
             warning("config.json can't be used, so nothing can be changed here: " + configProblem_ +
-                    ". Fix it with the button at the bottom, or delete the file.");
+                    ". Fix it with \"Open config.json\" under Advanced, or delete the file.");
         if (!settingsProblem_.empty()) warning(settingsProblem_);
         ImGui::BeginDisabled(!configProblem_.empty());
-        section("Recorder", false, [&] { drawRecorderSection(); });
-        divider(6);
-        section("Replay length", true, [&] { drawLengthSection(); });
-        divider(6);
-        section("PC sound", false, [&] { drawSoundSection(); });
-        divider(6);
-        section("Video", true, [&] { drawVideoSection(); });
-        divider(6);
-        section("Files", true, [&] { drawFilesSection(); });
+        card("recorder card", [&] { section("Recorder", true, [&] { drawRecorderSection(); }); });
+        card("length card", [&] { section("Replay length", true, [&] { drawLengthSection(); }); });
+        card("sound card", [&] { section("PC sound", false, [&] { drawSoundSection(); }); });
+        card("files card", [&] { section("Exports & files", true, [&] { drawFilesSection(); }); });
         ImGui::EndDisabled();
-        // Works on a broken file too, which nothing above can repair.
-        ImGui::SetCursorPosX(kSectionName * scale_);
-        if (ImGui::Button("Open config.json"))
-            later_ = [f = L"\"" + file_.path().native() + L"\""] { ShellExecuteW(nullptr, L"open", L"notepad.exe", f.c_str(), nullptr, SW_SHOWNORMAL); };
-        ImGui::Dummy({0, 12 * scale_});
+        card("advanced card", [&] { drawAdvanced(); });
         ImGui::EndChild();
     }
 
-    void drawRecorderSection() {
-        drawRecorderState(true);
-        ImGui::Spacing();
-        const RecorderState now = recorder_.value_or(RecorderState());
-        const bool active = !now.path.empty();
+    // Closed whenever the window starts. It opens with a broken config.json too, for the button that opens the file.
+    void drawAdvanced() {
+        const ImVec2 at = ImGui::GetCursorScreenPos(), size{ImGui::GetContentRegionAvail().x, ImGui::GetTextLineHeight()};
+        if (ImGui::InvisibleButton("advanced", size)) advanced_ = !advanced_;
+        const bool hover = ImGui::IsItemHovered();
+        if (hover) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        ImGui::RenderArrow(ImGui::GetWindowDrawList(), at, hover ? kText : kMauve, advanced_ ? ImGuiDir_Down : ImGuiDir_Right);
+        ImGui::SetCursorScreenPos({at.x + ImGui::GetFontSize() + 6 * scale_, at.y});
+        heading("Advanced");
+        if (!advanced_) return;
 
-        pairs("keys", [&] {
+        divider(6);
+        ImGui::BeginDisabled(!configProblem_.empty());
+        section("Video", true, [&] { drawVideoSection(); });
+        divider(6);
+        section("Volume", true, [&] { drawVolumeSection(); });
+        divider(6);
+        section("Games", true, [&] { drawGamesSection(); });
+        ImGui::EndDisabled();
+        divider(6);
+        section("More", true, [&] { drawMoreSection(); });
+    }
+
+    void drawRecorderSection() {
+        const RecorderState now = recorder_.value_or(RecorderState());
+        pairs("recorder", [&] {
+            ImGui::TableNextColumn();
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            const float dot = 4.5f * scale_, high = ImGui::GetFrameHeight(), inset = dot * 2 + 8 * scale_;
+            const bool live = recorder_ && recorder_->phase == RecorderState::Buffering;
+            if (live) ImGui::GetWindowDrawList()->AddCircleFilled({at.x + dot, at.y + high / 2}, dot, kRecording);
+            else ImGui::GetWindowDrawList()->AddCircle({at.x + dot, at.y + high / 2}, dot, faded(kMauve, 150), 0, 1.5f * scale_);
+            const std::string status = recorderStatus() + (now.path.empty() ? "" : "  \xC2\xB7  " + shortened(now.game, 40));
+            const float room = ImGui::GetContentRegionAvail().x;
+            const float text = recorder_ ? room : std::min(room, inset + ImGui::CalcTextSize(status.c_str()).x + 1);
+            ImGui::Dummy({text, high});
+            if (!now.path.empty()) ImGui::SetItemTooltip("%s", utf8(now.path).c_str());
+            textLine(at.x + inset, at.y + ImGui::GetStyle().FramePadding.y, at.x + text, kText, status);
+            if (!recorder_) {
+                ImGui::SameLine();
+                const bool starting = nowSec() < startingUntil_;
+                ImGui::BeginDisabled(starting);
+                if (primaryButton(starting ? "Starting\xE2\x80\xA6###start" : "Start recorder###start")) later_ = [this] { startRecorder(); };
+                ImGui::EndDisabled();
+            }
+
             ImGui::TableNextColumn();
             label("Save hotkey");
             const char* prompt = "Press the new keys, or Esc";
@@ -3653,6 +3694,19 @@ private:
             }
             if (!hotkeyNote_.empty()) warning(hotkeyNote_);
 
+            ImGui::TableNextColumn();
+            bool start = cfg_.startWithWindows;
+            if (checkbox("Start with Windows", &start)) startWithWindows(start);
+            ImGui::SetItemTooltip("Minimized to the tray.");
+            if (cfg_.startWithWindows && startupBlocked_)
+                warning("Windows has this switched off. Turn Clips and Snips on under Startup apps in Task Manager.");
+        });
+    }
+
+    void drawGamesSection() {
+        const RecorderState now = recorder_.value_or(RecorderState());
+        const bool active = !now.path.empty();
+        pairs("record", [&] {
             ImGui::TableNextColumn();
             ImGui::BeginDisabled(!recorder_);
             label("Record");
@@ -3689,11 +3743,6 @@ private:
         drawIgnored();
 
         pairs("switches", [&] {
-            ImGui::TableNextColumn();
-            bool start = cfg_.startWithWindows;
-            if (checkbox("Start with Windows (minimized to tray)", &start)) startWithWindows(start);
-            if (cfg_.startWithWindows && startupBlocked_)
-                warning("Windows has this switched off. Turn Clips and Snips on under Startup apps in Task Manager.");
             ImGui::TableNextColumn();
             bool pause = cfg_.pauseWhenMinimized;
             if (checkbox("Pause recording when game is minimized", &pause)) change([&](Config& c) { c.pauseWhenMinimized = pause; });
@@ -3824,7 +3873,7 @@ private:
         pairs("sound", [&] {
             ImGui::TableNextColumn();
             ImGui::BeginDisabled(!on);
-            label("Volume");
+            label(n ? "Mic volume" : "PC volume");
             int& value = recordVolume_[n];
             if (!volumeHeld_[n]) value = cfg_.*setting;
             slider("##volume", &value, 0, 200, "%d%%");
@@ -3834,7 +3883,7 @@ private:
             ImGui::EndDisabled();
             ImGui::TableNextColumn();
             if (on) {
-                label("Level");
+                label(n ? "Mic level" : "PC level");
                 ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (ImGui::GetFrameHeight() - 6 * scale_) / 2);
                 drawLevel(meters_[size_t(n)]);
             }
@@ -3848,11 +3897,14 @@ private:
             const wchar_t* value;
             const char* name;
             bool heard[3];
+            const char* about;
         };
-        static constexpr Source kSources[] = {{L"system", "System", {true, true, true}},
-                                              {L"game", "Game only", {true, false, false}},
-                                              {L"game+discord", "Game + Discord", {true, true, false}},
-                                              {L"none", "None", {false, false, false}}};
+        static constexpr Source kSources[] = {
+            {L"system", "System", {true, true, true}, "Everything you hear is recorded."},
+            {L"game", "Game only", {true, false, false}, "Voice chat is left out too.\nOn older versions of Windows 10 this can be silent."},
+            {L"game+discord", "Game + Discord", {true, true, false},
+             "Discord gets its own track, with any stream you watch inside Discord.\nOn older versions of Windows 10 this can be silent."},
+            {L"none", "None", {false, false, false}, "Clips have no PC sound."}};
         static constexpr const char* kHeads[] = {"Game", "Discord", "Browser and streams"};
         const float all = ImGui::GetContentRegionAvail().x, line = ImGui::GetTextLineHeight(), high = std::floor(line + 10 * scale_);
         const float middles[] = {all * 0.42f, all * 0.6f, all * 0.83f};
@@ -3867,6 +3919,7 @@ private:
             if (ImGui::InvisibleButton(s.name, {all, high}) && !on) change([&](Config& c) { c.audio = s.value; });
             const bool hover = ImGui::IsItemHovered();
             if (hover) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            ImGui::SetItemTooltip("%s", s.about);
             dl->AddRectFilled(at, {at.x + all, at.y + high}, on ? kBrown : hover ? kPanelHover : kPanel, 4 * scale_);
             const ImU32 colour = on ? IM_COL32_WHITE : kText;
             dl->AddText({at.x + 12 * scale_, at.y + (high - line) / 2}, colour, s.name);
@@ -3879,24 +3932,22 @@ private:
         }
         ImGui::PopStyleVar();
         ImGui::Spacing();
-        hint(cfg_.audio == L"system"         ? "Everything you hear is recorded, browser and streams included."
-             : cfg_.audio == L"game"         ? "Browser and stream audio is left out, and so is voice chat."
-             : cfg_.audio == L"game+discord" ? "Browser and stream audio is left out. Discord gets its own track, with any stream you watch inside Discord."
-                                             : "Clips have no PC sound.");
-        if (cfg_.audio.starts_with(L"game")) hint("On older versions of Windows 10 these can be silent.");
     }
 
     void drawSoundSection() {
         drawSources();
+        bool mic = cfg_.microphone != L"none";
+        if (mic) lastMic_ = cfg_.microphone;
+        if (checkbox("Record my mic on its own track", &mic)) change([&](Config& c) { c.microphone = mic ? lastMic_ : L"none"; });
+    }
+
+    // The microphone's part only while it is recorded.
+    void drawVolumeSection() {
         drawVolume(0, cfg_.audio != L"none", &Config::soundVolume);
-        ImGui::Spacing();
-        pairs("mic", [&] {
-            ImGui::TableNextColumn();
-            bool mic = cfg_.microphone != L"none";
-            if (mic) lastMic_ = cfg_.microphone;
-            if (checkbox("Record my mic on its own track", &mic)) change([&](Config& c) { c.microphone = mic ? lastMic_ : L"none"; });
-            ImGui::TableNextColumn();
-            if (cfg_.microphone != L"none") {
+        if (cfg_.microphone != L"none") {
+            drawVolume(1, true, &Config::microphoneVolume);
+            pairs("mic", [&] {
+                ImGui::TableNextColumn();
                 label("Microphone");
                 Options mics{{L"default", "Windows default"}};
                 for (const auto& m : mics_) mics.emplace_back(m, utf8(m));
@@ -3905,9 +3956,8 @@ private:
                 if (cfg_.microphone != L"default" && std::find(mics_.begin(), mics_.end(), cfg_.microphone) == mics_.end())
                     mics.emplace_back(cfg_.microphone, utf8(cfg_.microphone) + (std::any_of(mics_.begin(), mics_.end(), same) ? "" : " (not connected)"));
                 if (const auto v = choice("##mic", cfg_.microphone, mics)) change([&](Config& c) { c.microphone = *v; });
-            }
-        });
-        if (cfg_.microphone != L"none") drawVolume(1, true, &Config::microphoneVolume);
+            });
+        }
         hint("Volume changes apply within a second, to what is recorded from then on.");
     }
 
@@ -3955,48 +4005,64 @@ private:
 
     void drawFilesSection() {
         label("Clips folder");
-        const float left = ImGui::GetCursorPosX();
-        ImGui::PushStyleColor(ImGuiCol_Text, kMauve);
-        ImGui::TextWrapped("%s", storage_.folder.c_str());
-        ImGui::PopStyleColor();
-        ImGui::SetCursorPosX(left);
-        // Dialogs wait until this frame is done.
-        if (ImGui::Button("Change\xE2\x80\xA6")) later_ = [this] { pickFolder(); };
-        ImGui::SetItemTooltip("For new clips only. Existing clips stay in the old folder and leave the library view.");
+        const char* other = "Change\xE2\x80\xA6";
+        const ImGuiStyle& style = ImGui::GetStyle();
+        const float buttons = ImGui::CalcTextSize("Open").x + ImGui::CalcTextSize(other).x + style.FramePadding.x * 4 + style.ItemSpacing.x * 2;
+        const ImVec2 p = ImGui::GetCursorScreenPos(), size{std::max(1.f, ImGui::GetContentRegionAvail().x - buttons), ImGui::GetFrameHeight()};
+        ImGui::Dummy(size);
+        ImGui::SetItemTooltip("%s", storage_.folder.c_str());
+        textLine(p.x, p.y + style.FramePadding.y, p.x + size.x, kMauve, storage_.folder);
         ImGui::SameLine();
+        // Dialogs wait until this frame is done.
         if (ImGui::Button("Open")) later_ = [f = wide(storage_.folder)] { ShellExecuteW(nullptr, L"open", f.c_str(), nullptr, nullptr, SW_SHOWNORMAL); };
+        ImGui::SameLine();
+        if (ImGui::Button(other)) later_ = [this] { pickFolder(); };
+        ImGui::SetItemTooltip("For new clips only. Existing clips stay in the old folder and leave the library view.");
         if (!cfg_.clipFolder.empty()) {
-            ImGui::SameLine();
-            if (ImGui::Button("Use default")) later_ = [this] { setFolder(L""); };
             const fs::path wanted = (file_.path().parent_path() / cfg_.clipFolder).lexically_normal();
             if (utf8(wanted.native()) != storage_.folder) warning(utf8(wanted.native()) + " isn't available, so clips go here until it is.");
         }
 
-        label("Storage limit");
-        if (const auto v = number("##limit", cfg_.storageLimitGB, {0, 10, 25, 50, 100, 250, 500}, "%g GB", "Off (never delete)"))
-            later_ = [this, gb = *v] { setLimit(gb); };
-        // Of the limit, or of the whole drive without one.
-        const int64_t limit = cfg_.storageLimitBytes(), used = storage_.clips.total;
-        const double total = double(std::max<int64_t>(limit > 0 ? limit : storage_.total, 1));
-        thinBar(float(double(limit > 0 ? used : storage_.total - storage_.free) / total));
-        hint(("Recorded clips " + gigabytes(used) + ", " + gigabytes(storage_.clips.starred) + " of it starred  \xC2\xB7  " + gigabytes(storage_.free) + " free on the drive").c_str());
-        if (limit > 0 && used > limit) warning("Over the limit by " + gigabytes(used - limit) + ".");
-        hint(limit > 0 ? "The oldest unstarred clips are deleted to stay under the limit. Exports and other files don't count." :
-                         "With a limit, the oldest unstarred clips are deleted. Exports and other files don't count.");
+        pairs("files", [&] {
+            ImGui::TableNextColumn();
+            label("Storage limit");
+            if (const auto v = number("##limit", cfg_.storageLimitGB, {0, 10, 25, 50, 100, 250, 500}, "%g GB", "Off (never delete)"))
+                later_ = [this, gb = *v] { setLimit(gb); };
+            ImGui::SetItemTooltip("With a limit, the oldest unstarred clips are deleted to stay under it.\nExports and other files don't count.");
+            const int64_t limit = cfg_.storageLimitBytes(), used = storage_.clips.total;
+            if (limit > 0 && used > limit) warning("Over the limit by " + gigabytes(used - limit) + ".");
+            ImGui::TableNextColumn();
+            label("Recorded clips");
+            ImGui::TextUnformatted((gigabytes(used) + "  \xC2\xB7  " + gigabytes(storage_.free) + " free").c_str());
+            ImGui::SetItemTooltip("%s of it starred", gigabytes(storage_.clips.starred).c_str());
 
-        ImGui::Spacing();
-        pairs("discord", [&] {
             ImGui::TableNextColumn();
             label("Discord size limit");
             if (const auto v = number("##exportLimit", cfg_.exportLimitMB, {10, 20, 50, 100}, "%g MB")) change([&](Config& c) { c.exportLimitMB = *v; });
             ImGui::TableNextColumn();
+            bool copy = cfg_.copyAfterExport;
+            if (checkbox("Copy Discord exports to clipboard", &copy)) change([&](Config& c) { c.copyAfterExport = copy; });
+        });
+    }
+
+    void drawMoreSection() {
+        ImGui::BeginDisabled(!configProblem_.empty());
+        pairs("more", [&] {
+            ImGui::TableNextColumn();
             label("Discord codec");
             if (const auto v = choice("##exportCodec", cfg_.exportCodec, {{L"h264", "H.264"}, {L"av1", "AV1"}})) change([&](Config& c) { c.exportCodec = *v; });
             ImGui::SetItemTooltip("AV1 is sharper at the same size, but some older phones and PCs can't play it.");
+            if (!cfg_.clipFolder.empty()) {
+                ImGui::TableNextColumn();
+                label("Clips folder");
+                if (ImGui::Button("Use default")) later_ = [this] { setFolder(L""); };
+            }
         });
-        bool copy = cfg_.copyAfterExport;
-        if (checkbox("Copy Discord exports to the clipboard when done", &copy)) change([&](Config& c) { c.copyAfterExport = copy; });
         hint("Only the 15 newest exports are kept.");
+        ImGui::EndDisabled();
+        // Works on a broken file too, which nothing else here can repair.
+        if (ImGui::Button("Open config.json"))
+            later_ = [f = L"\"" + file_.path().native() + L"\""] { ShellExecuteW(nullptr, L"open", L"notepad.exe", f.c_str(), nullptr, SW_SHOWNORMAL); };
     }
 
     void drawIgnored() {
@@ -4084,6 +4150,7 @@ private:
     bool sliding_ = false;
     double bitrate_ = 0;    // likewise, 0 = automatic
     bool bitrateHeld_ = false;
+    bool advanced_ = false;  // whether that part of the settings is open
     std::wstring lastMic_ = L"default";  // for when it is switched on again
     int recordVolume_[2] = {};  // likewise, of the PC's sound and the microphone
     bool volumeHeld_[2] = {};
