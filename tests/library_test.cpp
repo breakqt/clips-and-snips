@@ -220,6 +220,15 @@ static void library(const fs::path& root) {
     CHECK(lib.prune(1, L"").starsOverLimit);
     other.refresh();
     CHECK(other.last()->file == L"New\\New 2027.mp4");
+    const auto stars = [](const ClipLibrary& l) {
+        return std::count_if(l.clips().begin(), l.clips().end(), [](const Clip& c) { return c.starred; });
+    };
+    const auto before = stars(other);
+    const std::vector<std::wstring> two{L"A\\5.mp4", L"New\\New 2027.mp4"};
+    other.setStarred(two, true);
+    CHECK(stars(ClipLibrary(root)) == before + 2);
+    other.setStarred(two, false);
+    CHECK(stars(ClipLibrary(root)) == before);
     CHECK(ClipLibrary::exportPath(root, L"New\\New 2027.mp4") == root / L"Exports" / L"New 2027 trim.mp4");
 
     // An index that points outside the folder must not delete anything there.

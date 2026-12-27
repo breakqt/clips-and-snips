@@ -39,7 +39,8 @@ public:
 
     void add(const std::filesystem::path& file, const std::wstring& game, const std::wstring& exe);
     std::optional<Clip> last() const;  // newest one still there
-    void setStarred(const std::wstring& file, bool starred);
+    void setStarred(const std::wstring& file, bool starred) { setStarred(std::vector{file}, starred); }
+    void setStarred(const std::vector<std::wstring>& files, bool starred);
     std::vector<std::wstring> games() const;
 
     struct Usage {

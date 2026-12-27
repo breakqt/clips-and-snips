@@ -152,11 +152,11 @@ std::optional<Clip> ClipLibrary::last() const {
     return std::nullopt;
 }
 
-void ClipLibrary::setStarred(const std::wstring& file, bool starred) {
+void ClipLibrary::setStarred(const std::vector<std::wstring>& files, bool starred) {
     const IndexLock lock;
     refresh();
     for (auto& c : clips_)
-        if (c.file == file) c.starred = starred;
+        if (std::find(files.begin(), files.end(), c.file) != files.end()) c.starred = starred;
     save();
 }
 

@@ -574,6 +574,8 @@ private:
         problem_.clear();
         exported_.clear();
         note_.clear();
+        marked_.clear();
+        anchor_.clear();
         unwatchFolder();
         library_ = std::move(next);
         watchFolder();
@@ -659,41 +661,86 @@ private:
         tab_ = Tab::Library;
     }
 
-    void discard(const std::wstring& file) {
-        if (exporting_ && exportFrom_ == file) return;  // the list says so
+    // Stars the marked clips, or takes the stars off if all have one.
+    void starMarked() {
+        std::vector<std::wstring> files;
+        bool all = true;
+        for (const auto& i : items_)
+            if (i.indexed && marked_.contains(i.file)) {
+                files.push_back(i.file);
+                all = all && i.starred;
+            }
+        if (files.empty()) return;
+        try {
+            library_.setStarred(files, !all);
+            for (auto& i : items_)
+                if (i.indexed && marked_.contains(i.file)) i.starred = !all;
+        } catch (const std::exception& e) {
+            problem_ = std::string("Stars not saved: ") + e.what();
+        }
+    }
+
+    // Asks first, about all clips but the one being exported.
+    void askDiscardMarked() {
+        discard_ = {};
+        for (const auto& i : items_) {
+            if (!marked_.contains(i.file) || (exporting_ && exportFrom_ == i.file)) continue;
+            discard_.files.push_back(i.file);
+            discard_.name = i.name;
+            discard_.starred += i.starred;
+        }
+        discard_.open = !discard_.files.empty();
+        if (!discard_.open && !marked_.empty()) problem_ = "Can't be deleted while it is exported";
+    }
+
+    void discard(const std::vector<std::wstring>& files) {
         problem_.clear();
         note_.clear();
-        const fs::path path = library_.root() / file;
         // The editor holds its clip open, which would keep it from moving.
-        const bool open = file == selected_;
+        const std::wstring current = selected_;
+        const bool open = !current.empty() && std::find(files.begin(), files.end(), current) != files.end();
         const double in = in_, out = out_;
+        const Tab tab = tab_;
         if (open) {
             close();
-            tab_ = Tab::Editor;
+            tab_ = tab;
         }
-        std::string failed;
-        try {
-            recycle(path);
-        } catch (const std::exception& e) {
-            failed = e.what();
-        } catch (const winrt::hresult_error& e) {
-            failed = utf8(std::wstring(e.message()));
+        std::string failed;  // the first reason
+        size_t kept = 0;
+        bool currentKept = false;
+        for (const auto& file : files) {
+            const fs::path path = library_.root() / file;
+            std::string why;
+            if (exporting_ && exportFrom_ == file) {
+                why = "it is being exported";
+            } else {
+                try {
+                    recycle(path);
+                } catch (const std::exception& e) {
+                    why = e.what();
+                } catch (const winrt::hresult_error& e) {
+                    why = utf8(std::wstring(e.message()));
+                }
+            }
+            if (why.empty()) {
+                if (exported_ == path) exported_.clear();
+                continue;
+            }
+            if (!kept++) failed = why;
+            if (file == current) currentKept = true;
         }
-        // Its entry in the index goes with the next clip that is saved, like that of a clip deleted in Explorer.
+        // Their entries in the index go with the next clip that is saved, like that of a clip deleted in Explorer.
         scan();
-        if (failed.empty()) {
-            if (exported_ == path) exported_.clear();
-            note_ = "In the Recycle Bin: " + utf8(path.stem());
-            return;
-        }
-        if (open) {
-            this->open(file);
+        if (open && currentKept) {
+            this->open(current);
+            tab_ = tab;
             if (player_) {
                 in_ = in;
                 out_ = out;
             }
         }
-        problem_ = "Not deleted: " + failed;
+        if (kept) problem_ = (files.size() == 1 ? "Not deleted: " : std::to_string(kept) + " of " + std::to_string(files.size()) + " not deleted: ") + failed;
+        else note_ = "In the Recycle Bin: " + (files.size() == 1 ? utf8(fs::path(files[0]).stem()) : std::to_string(files.size()) + " clips");
     }
 
     // The clip and its trim stay as they are for the way back.
@@ -1064,7 +1111,7 @@ private:
         if (hit(ImGuiKey_Home)) jump(in_);
         if (hit(ImGuiKey_End)) jump(lastKept());
         if (hit(ImGuiKey_S)) toggleStar(selected_);
-        if (hit(ImGuiKey_Escape)) close();
+        if (hit(ImGuiKey_Escape) && (marked_.empty() || !binOpen_)) close();  // else the list unmarks its clips
     }
 
     enum class Preset { Original, Discord, YouTube };  // copied as it is, under the size limit, at least 1440p
@@ -1395,19 +1442,116 @@ private:
 
     bool listed(const Item& i) const { return (group_.empty() || i.group == group_) && (!starredOnly_ || i.starred); }
 
+    // ---- marking several clips
+
+    // Only clips that show in the list stay marked, so nothing out of sight is changed.
+    void keepMarks(const std::vector<const Item*>& list) {
+        if (marked_.empty()) return;
+        std::set<std::wstring> kept;
+        for (const Item* i : list)
+            if (marked_.contains(i->file)) kept.insert(i->file);
+        marked_ = std::move(kept);
+    }
+
+    void markAll(const std::vector<const Item*>& list) {
+        for (const Item* i : list) marked_.insert(i->file);
+    }
+
+    void markKeys(const std::vector<const Item*>& list) {
+        const auto& io = ImGui::GetIO();
+        if (io.WantTextInput || io.KeyAlt || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup)) return;
+        if (io.KeyCtrl) {
+            if (ImGui::IsKeyPressed(ImGuiKey_A, false)) markAll(list);
+            return;
+        }
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) marked_.clear();
+        if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) askDiscardMarked();
+    }
+
+    // A click on a clip, or on its box. False if it is to open the clip.
+    bool mark(const std::vector<const Item*>& list, const std::wstring& file, bool box) {
+        const auto& io = ImGui::GetIO();
+        const auto find = [&](const std::wstring& f) { return std::find_if(list.begin(), list.end(), [&](const Item* i) { return i->file == f; }); };
+        const auto from = find(anchor_), to = find(file);
+        if (io.KeyShift && from != list.end() && to != list.end()) {
+            for (auto i = std::min(from, to); i <= std::max(from, to); ++i) marked_.insert((*i)->file);
+            return true;
+        }
+        anchor_ = file;
+        if (!box && !io.KeyCtrl && !io.KeyShift && marked_.empty()) return false;
+        if (!marked_.erase(file)) marked_.insert(file);
+        return true;
+    }
+
+    // Shows on the clip under the mouse, and on all of them once one is marked.
+    bool markBox(ImVec2 at, float size, bool on, bool hover) const {
+        ImGui::SetCursorScreenPos(at);
+        const bool pressed = ImGui::InvisibleButton("mark", {size, size});
+        ImGui::SetItemTooltip("%s", on ? "Deselect" : "Select (Ctrl+click; Shift+click for a range)");
+        const bool over = ImGui::IsItemHovered();
+        if (!on && !hover && !over && marked_.empty()) return pressed;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float side = std::floor(16 * scale_), inset = std::floor((size - side) / 2), round = 3 * scale_;
+        const ImVec2 a{at.x + inset, at.y + inset}, b{a.x + side, a.y + side};
+        dl->AddRectFilled(a, b, on ? kBrown : IM_COL32(0, 0, 0, 160), round);
+        dl->AddRect(a, b, on || over ? IM_COL32_WHITE : IM_COL32(255, 255, 255, 180), round, std::max(1.f, 1.5f * scale_));
+        if (on) ImGui::RenderCheckMark(dl, {a.x + side * 0.2f, a.y + side * 0.2f}, IM_COL32_WHITE, side * 0.6f);
+        return pressed;
+    }
+
+    struct Marks {
+        size_t indexed = 0, starred = 0;
+        int64_t bytes = 0;
+        bool unstar() const { return indexed && starred == indexed; }
+    };
+    Marks marks() const {
+        Marks m;
+        for (const auto& i : items_)
+            if (marked_.contains(i.file)) {
+                m.indexed += i.indexed;
+                m.starred += i.starred;
+                m.bytes += i.bytes;
+            }
+        return m;
+    }
+
+    void drawMarkBar(const std::vector<const Item*>& list) {
+        const Marks m = marks();
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("%d selected  \xC2\xB7  %s", int(marked_.size()), megabytes(m.bytes).c_str());
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!m.indexed);
+        if (ImGui::Button(m.unstar() ? "Remove stars###star" : "Star###star")) starMarked();
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Delete")) askDiscardMarked();
+        ImGui::SetItemTooltip("Move to the Recycle Bin");
+        ImGui::SameLine();
+        if (ImGui::Button("Select all")) markAll(list);
+        ImGui::SameLine();
+        if (ImGui::Button("Clear")) marked_.clear();
+    }
+
     void drawClips() {
+        std::vector<const Item*> list;
         ImGui::SetNextItemWidth(260 * scale_);
         gameCombo();
         ImGui::SameLine();
         ImGui::Checkbox("Starred only", &starredOnly_);
+        for (const auto& i : items_)
+            if (listed(i)) list.push_back(&i);
+        keepMarks(list);
+        markKeys(list);
+        if (!marked_.empty()) {
+            ImGui::SameLine(0, 24 * scale_);
+            drawMarkBar(list);
+        }
         if (!problem_.empty()) {
             ImGui::SameLine();
             ImGui::TextColored(ImColor(kProblem), "%s", problem_.c_str());
+            ImGui::SetItemTooltip("%s", problem_.c_str());
         }
 
-        std::vector<const Item*> list;
-        for (const auto& i : items_)
-            if (listed(i)) list.push_back(&i);
         if (list.empty()) {
             ImGui::TextDisabled(items_.empty() ? "No clips yet." : "No clips match.");
             return;
@@ -1419,7 +1563,7 @@ private:
         const float line = ImGui::GetTextLineHeight();
         const ImVec2 cell{w, h + line * 2 + 8 * scale_};
 
-        std::wstring opened, starred;
+        std::wstring opened, starred, boxed;
         std::vector<std::pair<std::wstring, fs::path>> want;
         ImGuiListClipper clip;
         clip.Begin((int(list.size()) + columns - 1) / columns, cell.y + ImGui::GetStyle().ItemSpacing.y);
@@ -1435,8 +1579,9 @@ private:
                     const bool hover = ImGui::IsItemHovered();
                     if (hover) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                     drawCell(i, at, w, h, line, hover, want);
+                    const float s = 30 * scale_;
+                    if (markBox(at, s, marked_.contains(i.file), hover)) boxed = i.file;
                     if (i.indexed) {
-                        const float s = 30 * scale_;
                         ImGui::SetCursorScreenPos({at.x + w - s, at.y});
                         if (ImGui::InvisibleButton("star", {s, s})) starred = i.file;
                         const bool on = ImGui::IsItemHovered();
@@ -1444,15 +1589,17 @@ private:
                         if (i.starred || hover || on)
                             star(ImGui::GetWindowDrawList(), {at.x + w - s / 2, at.y + s / 2}, 9 * scale_,
                                  i.starred || on ? kStar : IM_COL32(255, 255, 255, 220), i.starred);
-                        // Leave the cursor where the cell alone would have.
-                        ImGui::SetCursorScreenPos(at);
-                        ImGui::Dummy(cell);
                     }
+                    // Leave the cursor where the cell alone would have.
+                    ImGui::SetCursorScreenPos(at);
+                    ImGui::Dummy(cell);
                     ImGui::PopID();
                 }
         ImGui::EndChild();
         thumbs_->want(std::move(want));
         if (!starred.empty()) toggleStar(starred);
+        else if (!boxed.empty()) mark(list, boxed, true);
+        else if (!opened.empty() && mark(list, opened, false)) return;
         else if (!opened.empty() && opened == selected_) show(Tab::Editor);
         else if (!opened.empty()) open(opened);
     }
@@ -1473,12 +1620,14 @@ private:
                               IM_COL32(0, 0, 0, 180), 3 * scale_);
             dl->AddText(p, IM_COL32_WHITE, len.c_str());
         } else if (t) {
-            dl->AddText({at.x + 10 * scale_, at.y + 10 * scale_}, kMauve, "Can't be read");
+            dl->AddText({at.x + 10 * scale_, at.y + 32 * scale_}, kMauve, "Can't be read");  // below the box
         } else {
             want.emplace_back(i.key, library_.root() / i.file);
         }
-        if (i.file == selected_ || hover)
-            dl->AddRect(at, end, i.file == selected_ ? kText : faded(kMauve, 150), round, 2 * scale_);
+        const bool on = marked_.contains(i.file);
+        if (on) dl->AddRectFilled(at, end, faded(kBrown, 90), round);
+        if (on || i.file == selected_ || hover)
+            dl->AddRect(at, end, i.file == selected_ ? kText : on ? kBrown : faded(kMauve, 150), round, 2 * scale_);
         dl->PushClipRect(at, {end.x, end.y + line * 2 + 8 * scale_}, true);
         dl->AddText({at.x + 2 * scale_, end.y + 4 * scale_}, kText, i.name.c_str());
         dl->AddText({at.x + 2 * scale_, end.y + 4 * scale_ + line}, kMauve, (i.group + "  \xC2\xB7  " + i.info).c_str());
@@ -1487,7 +1636,7 @@ private:
 
     // ---- drawing the editor
 
-    enum class Icon { Play, Pause, Back, Forward, First, Last, Sound, Silent, Star, Bin, Sidebar };
+    enum class Icon { Play, Pause, Back, Forward, First, Last, Sound, Silent, Star, Bin, Sidebar, Cross };
 
     static void drawIcon(ImDrawList* dl, Icon icon, ImVec2 c, float r, ImU32 colour) {
         const auto at = [&](float x, float y) { return ImVec2{c.x + x * r, c.y + y * r}; };
@@ -1525,6 +1674,10 @@ private:
         case Icon::Sidebar:
             dl->AddRect(at(-1.2f, -1), at(1.2f, 1), colour, 0, thin);
             dl->AddRectFilled(at(-1.2f, -1), at(-0.4f, 1), colour);
+            break;
+        case Icon::Cross:
+            dl->AddLine(at(-0.8f, -0.8f), at(0.8f, 0.8f), colour, thin);
+            dl->AddLine(at(-0.8f, 0.8f), at(0.8f, -0.8f), colour, thin);
             break;
         }
     }
@@ -1608,16 +1761,33 @@ private:
         ImGui::BeginDisabled(selected_.empty());
         if (iconButton("##hide", Icon::Sidebar, "Hide the clip list")) binOpen_ = false;
         ImGui::EndDisabled();
-        const float half = std::floor((all - gap) / 2);
-        ImGui::SetNextItemWidth(half);
-        gameCombo();
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(all - gap - half);
-        static constexpr const char* kSorts[] = {"Newest", "Oldest", "Name", "Largest"};
-        if (ImGui::BeginCombo("##sort", kSorts[sort_])) {
-            for (int i = 0; i < int(std::size(kSorts)); ++i)
-                if (listRow(kSorts[i], i == sort_)) sort_ = i;
-            ImGui::EndCombo();
+        if (marked_.empty()) {
+            const float half = std::floor((all - gap) / 2);
+            ImGui::SetNextItemWidth(half);
+            gameCombo();
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(all - gap - half);
+            static constexpr const char* kSorts[] = {"Newest", "Oldest", "Name", "Largest"};
+            if (ImGui::BeginCombo("##sort", kSorts[sort_])) {
+                for (int i = 0; i < int(std::size(kSorts)); ++i)
+                    if (listRow(kSorts[i], i == sort_)) sort_ = i;
+                ImGui::EndCombo();
+            }
+        } else {
+            // In the same place, so that the list doesn't move under the mouse.
+            const Marks m = marks();
+            const float left = ImGui::GetCursorPosX(), icon = std::floor(ImGui::GetFrameHeight() * 1.3f);
+            ImGui::AlignTextToFramePadding();
+            ImGui::Text("%d selected", int(marked_.size()));
+            ImGui::SetItemTooltip("%s", megabytes(m.bytes).c_str());
+            ImGui::SameLine(left + all - icon * 3 - gap * 2);
+            ImGui::BeginDisabled(!m.indexed);
+            if (iconButton("##starmarked", Icon::Star, m.unstar() ? "Remove the stars" : "Star: never deleted by the storage limit")) starMarked();
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            if (iconButton("##deletemarked", Icon::Bin, "Move to the Recycle Bin (Delete)")) askDiscardMarked();
+            ImGui::SameLine();
+            if (iconButton("##unmark", Icon::Cross, "Clear the selection (Esc)")) marked_.clear();
         }
 
         const std::wstring find = lower(wide(search_));
@@ -1627,6 +1797,8 @@ private:
         if (sort_ == 1) std::reverse(list.begin(), list.end());
         if (sort_ == 2) std::stable_sort(list.begin(), list.end(), [](auto* a, auto* b) { return a->name < b->name; });
         if (sort_ == 3) std::stable_sort(list.begin(), list.end(), [](auto* a, auto* b) { return a->bytes > b->bytes; });
+        keepMarks(list);
+        markKeys(list);
         if (list.empty()) {
             ImGui::TextDisabled(items_.empty() ? "No clips yet." : "No clips match.");
             return;
@@ -1635,7 +1807,7 @@ private:
         ImGui::BeginChild("list");
         const float line = ImGui::GetTextLineHeight(), pad = 6 * scale_, s = 26 * scale_;
         const ImVec2 row{ImGui::GetContentRegionAvail().x, std::floor(std::max(line * 2 + pad * 2, s * 2 + 4 * scale_))};
-        std::wstring opened, starred;
+        std::wstring opened, starred, boxed;
         std::vector<std::pair<std::wstring, fs::path>> want;
         ImGuiListClipper clip;
         clip.Begin(int(list.size()), row.y + ImGui::GetStyle().ItemSpacing.y);
@@ -1652,7 +1824,9 @@ private:
                 const bool hover = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
                                    ImGui::IsMouseHoveringRect(at, {at.x + row.x, at.y + row.y});
                 const bool icons = hover || i.file == selected_;
-                drawBinRow(i, at, row, line, pad, icons ? s : 0, hover, want);
+                const ImVec2 picture = drawBinRow(i, at, row, line, pad, icons ? s : 0, hover, want);
+                const float box = 22 * scale_;
+                if (markBox({picture.x, picture.y - box}, box, marked_.contains(i.file), hover)) boxed = i.file;
                 const auto icon = [&](const char* id, float y, const char* tip, auto&& paint) {
                     ImGui::SetCursorScreenPos({at.x + row.x - s - 2 * scale_, y});
                     const bool pressed = ImGui::InvisibleButton(id, {s, s});
@@ -1667,7 +1841,7 @@ private:
                 const bool held = exporting_ && exportFrom_ == i.file;
                 if (icons && icon("delete", at.y + row.y - s - 2 * scale_, held ? "Can't be deleted while it is exported" : "Move to the Recycle Bin",
                          [&](ImVec2 c, bool on) { drawIcon(dl, Icon::Bin, c, 6 * scale_, held ? faded(kMauve, 90) : on ? kProblem : kMauve); }) && !held)
-                    discard_ = {i.file, i.name, i.starred, true};
+                    discard_ = {{i.file}, i.name, i.starred, true};
                 // Leave the cursor where the row alone would have.
                 ImGui::SetCursorScreenPos(at);
                 ImGui::Dummy(row);
@@ -1676,16 +1850,19 @@ private:
         ImGui::EndChild();
         thumbs_->want(std::move(want));
         if (!starred.empty()) toggleStar(starred);
-        else if (!opened.empty() && opened != selected_) open(opened);
+        else if (!boxed.empty()) mark(list, boxed, true);
+        else if (!opened.empty() && !mark(list, opened, false) && opened != selected_) open(opened);
     }
 
-    void drawBinRow(const Item& i, ImVec2 at, ImVec2 row, float line, float pad, float icons, bool hover,
+    // Returns the bottom left corner of the picture.
+    ImVec2 drawBinRow(const Item& i, ImVec2 at, ImVec2 row, float line, float pad, float icons, bool hover,
                     std::vector<std::pair<std::wstring, fs::path>>& want) {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const float round = 4 * scale_, h = row.y - pad * 2, w = std::floor(std::min(h * 16 / 9, row.x * 0.36f));
         const ImVec2 end{at.x + row.x, at.y + row.y};
         const bool editing = i.file == selected_;
         if (editing || hover) dl->AddRectFilled(at, end, editing ? kPanelActive : kPanelHover, round);
+        if (marked_.contains(i.file)) dl->AddRectFilled(at, end, faded(kBrown, 90), round);
 
         const float ph = std::floor(w * 9 / 16);
         const ImVec2 p{at.x + pad, std::floor(at.y + (row.y - ph) / 2)}, q{p.x + w, p.y + ph};
@@ -1718,6 +1895,7 @@ private:
             dl->AddCircleFilled(c, 7.5f * scale_, faded(kWindow, 200));
             star(dl, c, 5.5f * scale_, kStarBadge, true);
         }
+        return {p.x, q.y};
     }
 
     void drawDiscard() {
@@ -1726,11 +1904,16 @@ private:
         ImGui::SetNextWindowPos({vp->Pos.x + vp->Size.x / 2, vp->Pos.y + vp->Size.y / 2}, ImGuiCond_Always, {0.5f, 0.5f});
         ImGui::SetNextWindowSize({440 * scale_, 0});
         if (!ImGui::BeginPopupModal("discard", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) return;
-        ImGui::TextWrapped("Move this clip to the Recycle Bin?");
-        ImGui::TextWrapped("%s", discard_.name.c_str());
-        if (discard_.starred) warning("It is starred.");
+        if (discard_.files.size() == 1) {
+            ImGui::TextWrapped("Move this clip to the Recycle Bin?");
+            ImGui::TextWrapped("%s", discard_.name.c_str());
+            if (discard_.starred) warning("It is starred.");
+        } else {
+            ImGui::TextWrapped("Move %d clips to the Recycle Bin?", int(discard_.files.size()));
+            if (discard_.starred) warning("Starred clips among them: " + std::to_string(discard_.starred));
+        }
         if (brownButton("Move to Recycle Bin", {190 * scale_, 0})) {
-            later_ = [this, file = discard_.file] { discard(file); };
+            later_ = [this, files = discard_.files] { discard(files); };
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
@@ -2850,10 +3033,13 @@ private:
     bool binOpen_ = true;    // the editor's list of clips
     char search_[128] = "";  // this and the order are for the editor's list only
     int sort_ = 0;
-    struct {
-        std::wstring file;
-        std::string name;
-        bool starred = false, open = false;
+    std::set<std::wstring> marked_;  // selected in the lists, for all of them at once; selected_ is another matter
+    std::wstring anchor_;            // where a Shift+click starts from
+    struct Discard {
+        std::vector<std::wstring> files;
+        std::string name;  // of the only one
+        int starred = 0;
+        bool open = false;
     } discard_;
     std::unique_ptr<Thumbnails> thumbs_;
 
