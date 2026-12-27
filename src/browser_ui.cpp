@@ -1466,6 +1466,16 @@ private:
             if (exportingAs_ == Preset::Discord && cfg_.copyAfterExport && copyFile(wnd_, exported_))
                 exportSaid_ = "Copied \xC2\xB7 " + megabytes(result_.bytes);
         } else note_ = "Exported " + utf8(exportTo_.filename());
+        if (exportError_.empty() && exportingAs_ == Preset::Discord) pruneExports();
+    }
+
+    // What can't be deleted now goes after a later export.
+    void pruneExports() {
+        try {
+            if (!library_.pruneExports(15, exportTo_).deleted.empty()) scan();
+        } catch (const std::exception&) {  // the index is busy
+        }
+        checkIndex(library_);
     }
 
     static void normalPriority() {

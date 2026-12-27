@@ -119,6 +119,7 @@ public:
         detector_.scan();
         scanned_ = nowSec();
         loadConfig(true);
+        pruneExports();
         SetTimer(wnd_, 1, 1000, nullptr);
         // Laptops with modern standby only tell programs that ask.
         power_ = RegisterSuspendResumeNotification(wnd_, DEVICE_NOTIFY_WINDOW_HANDLE);
@@ -354,6 +355,18 @@ private:
         library_.reset();
         library_ = std::make_unique<ClipLibrary>(root);
         log("clip folder: " + utf8(root.native()));
+        checkIndex();
+    }
+
+    void pruneExports() {
+        if (!library_) return;
+        try {
+            const auto p = library_->pruneExports();
+            for (const auto& f : p.deleted) log("old exports: deleted " + utf8(f));
+            for (const auto& f : p.inUse) log("old exports: not deleted, will try again later: " + utf8(f));
+        } catch (const std::exception& e) {
+            log(std::string("old exports not deleted: ") + e.what());
+        }
         checkIndex();
     }
 

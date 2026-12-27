@@ -58,6 +58,9 @@ public:
     };
     // Deletes the oldest unstarred clips until the rest fits. `keep` is spared.
     Pruned prune(int64_t limit, const std::wstring& keep, bool dryRun = false);
+    // Deletes the videos directly in the folder for exports past the newest `keepCount`, for good. `skip` and files
+    // changed in the last minute are spared and not counted, nor are recorded clips of a game called "Exports".
+    Pruned pruneExports(size_t keepCount = 15, const std::filesystem::path& skip = {});
 
     size_t countElsewhere(const std::wstring& exe, const std::wstring& game) const;
     struct Moved {

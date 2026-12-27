@@ -336,6 +336,43 @@ static void renaming(const fs::path& root) {
     CHECK(ClipLibrary(root).clips()[0].starred && ClipLibrary(root).clips()[0].file == L"Valley\\Best - run.mp4");
 }
 
+// Only the newest exports stay.
+static void exportsPruned(const fs::path& root) {
+    ClipLibrary lib(root);
+    CHECK(lib.pruneExports().deleted.empty());  // no folder yet
+    const auto now = fs::file_time_type::clock::now();
+    const auto add = [&](const fs::path& name, int minutesOld) {
+        put(root / name, 10);
+        fs::last_write_time(root / name, now - std::chrono::minutes(minutesOld));
+        return root / name;
+    };
+    const fs::path folder = L"Exports";
+    // Names run against the ages, so an order by name would fail.
+    std::vector<fs::path> newest;
+    for (int i = 1; i <= 15; ++i) newest.push_back(add(folder / (L"clip " + std::to_wstring(100 - i) + L".mp4"), 10 * i));
+    const auto kept = [&] { return std::all_of(newest.begin(), newest.end(), [](const auto& p) { return fs::exists(p); }); };
+    CHECK(lib.pruneExports().deleted.empty() && kept());  // 15 is not too many
+
+    const fs::path skip = add(folder / L"skip.mp4", 900), fresh = add(folder / L"fresh.mp4", 0);
+    const fs::path game = add(folder / L"Exports 2026.mp4", 900);  // recorded in a game called "Exports"
+    lib.add(game, L"Exports", L"C:\\e.exe");
+    const std::vector<fs::path> others{add(folder / L"notes.txt", 900), add(folder / L"Mine" / L"deeper.mp4", 900),
+                                       add(L"A\\clip.mp4", 900), add(L"beside.mp4", 900)};
+    add(folder / L"a.MP4", 400);
+    add(folder / L"z.mp4", 500);
+    const auto p = lib.pruneExports(15, root / L"EXPORTS" / L"Skip.mp4");
+    CHECK((p.deleted == std::vector<std::wstring>{L"Exports\\a.MP4", L"Exports\\z.mp4"}) && p.inUse.empty());
+    CHECK(!fs::exists(root / folder / L"a.MP4") && !fs::exists(root / folder / L"z.mp4"));
+    CHECK(kept() && fs::exists(skip) && fs::exists(fresh) && fs::exists(game));
+    CHECK(std::all_of(others.begin(), others.end(), [](const auto& f) { return fs::exists(f); }));
+
+    {  // One that is open stays, without an error, and goes the next time.
+        const winrt::file_handle open(CreateFileW(skip.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
+        CHECK(lib.pruneExports().inUse.size() == 1 && fs::exists(skip));
+    }
+    CHECK(lib.pruneExports().deleted.size() == 1 && !fs::exists(skip) && kept());
+}
+
 // The index goes bad while the app is running, not before it starts.
 static void damagedLater(const fs::path& root) {
     const fs::path index = root / L"clips.json";
@@ -475,6 +512,7 @@ int wmain(int argc, wchar_t** argv) {
         library(tmp / L"clips");
         capitals(tmp / L"capitals");
         renaming(tmp / L"renaming");
+        exportsPruned(tmp / L"exports");
         damagedLater(tmp / L"damaged");
         defaultFolder(tmp / L"videos");
         recorderLink();

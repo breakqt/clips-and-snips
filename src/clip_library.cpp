@@ -1,6 +1,7 @@
 #include "clip_library.h"
 #include "text.h"
 #include <algorithm>
+#include <chrono>
 #include <set>
 #include <shlobj.h>
 #include <winrt/Windows.Data.Json.h>
@@ -207,6 +208,32 @@ ClipLibrary::Pruned ClipLibrary::prune(int64_t limit, const std::wstring& keep, 
         }
     }
     if (!dryRun && !out.deleted.empty()) save();
+    return out;
+}
+
+ClipLibrary::Pruned ClipLibrary::pruneExports(size_t keepCount, const fs::path& skip) {
+    Pruned out;
+    const IndexLock lock;
+    refresh();
+    std::set<std::wstring> recorded;
+    for (const auto& c : clips_) recorded.insert(lower(c.file));
+    const auto recent = fs::file_time_type::clock::now() - std::chrono::seconds(60);
+    std::vector<std::pair<fs::file_time_type, fs::path>> found;
+    std::error_code ec;
+    for (fs::directory_iterator i(root_ / L"Exports", ec), end; !ec && i != end; i.increment(ec)) {
+        std::error_code fe;
+        const fs::path& p = i->path();
+        if (lower(p.extension()) != L".mp4" || !i->is_regular_file(fe) || samePath(p, skip)) continue;
+        if (recorded.contains(lower(p.lexically_relative(root_)))) continue;
+        const auto when = i->last_write_time(fe);
+        if (!fe && when < recent) found.emplace_back(when, p);
+    }
+    std::sort(found.rbegin(), found.rend());  // newest first
+    for (size_t i = keepCount; i < found.size(); ++i) {
+        std::error_code fe;
+        const fs::path& p = found[i].second;
+        (fs::remove(p, fe) ? out.deleted : out.inUse).push_back(p.lexically_relative(root_));
+    }
     return out;
 }
 
