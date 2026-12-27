@@ -18,6 +18,11 @@ inline std::wstring lower(std::wstring s) {
     return s;
 }
 
+// Whether two full paths name the same file, whatever their capitals, slashes and dots.
+inline bool samePath(const std::filesystem::path& a, const std::filesystem::path& b) {
+    return lower(a.lexically_normal().native()) == lower(b.lexically_normal().native());
+}
+
 // The whole file without a byte order mark; Notepad may add one.
 inline std::string readFile(const std::filesystem::path& p) {
     std::ifstream f(p, std::ios::binary);

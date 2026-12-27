@@ -54,6 +54,8 @@ static ImU32 faded(ImU32 colour, int alpha) {
     return (colour & ~IM_COL32_A_MASK) | (ImU32(alpha) << IM_COL32_A_SHIFT);
 }
 
+static constexpr char kHeld[] = "Can't delete while exporting";
+
 // A selected or primary button: brown with white text.
 static bool brownButton(const char* label, ImVec2 size = {0, 0}) {
     ImGui::PushStyleColor(ImGuiCol_Button, kBrown);
@@ -704,17 +706,19 @@ private:
         checkIndex(library_);
     }
 
+    // file: as in selected_. The export's own path is a full one, as the clip folder can change while it runs.
+    bool beingExported(const std::wstring& file) const { return exporting_ && samePath(library_.root() / file, exportFrom_); }
+
     // Asks first, about all clips but the one being exported.
     void askDiscardMarked() {
         discard_ = {};
         for (const auto& i : items_) {
-            if (!marked_.contains(i.file) || (exporting_ && exportFrom_ == i.file)) continue;
-            discard_.files.push_back(i.file);
-            discard_.name = i.name;
-            discard_.starred += i.starred;
+            if (!marked_.contains(i.file)) continue;
+            if (beingExported(i.file)) discard_.skipped = true;
+            else discard_.clips.push_back(i);
         }
-        discard_.open = !discard_.files.empty();
-        if (!discard_.open && !marked_.empty()) problem_ = "Can't be deleted while it is exported";
+        discard_.open = !discard_.clips.empty();
+        if (!discard_.open && discard_.skipped) problem_ = kHeld;
     }
 
     void discard(const std::vector<std::wstring>& files) {
@@ -722,7 +726,8 @@ private:
         note_.clear();
         // The editor holds its clip open, which would keep it from moving.
         const std::wstring current = selected_;
-        const bool open = !current.empty() && std::find(files.begin(), files.end(), current) != files.end();
+        const bool open = !current.empty() && !beingExported(current) &&
+                          std::any_of(files.begin(), files.end(), [&](const auto& f) { return lower(f) == lower(current); });
         const double in = in_, out = out_, at = open && player_ ? player_->position() : 0;
         std::vector<std::pair<bool, float>> sound;  // muted and volume of each track
         const Tab tab = tab_;
@@ -739,7 +744,7 @@ private:
         for (const auto& file : files) {
             const fs::path path = library_.root() / file;
             std::string why;
-            if (exporting_ && exportFrom_ == file) {
+            if (beingExported(file)) {  // an export may have started since the question
                 why = "it is being exported";
             } else {
                 try {
@@ -755,7 +760,7 @@ private:
                 continue;
             }
             if (!kept++) failed = why;
-            if (file == current) currentKept = true;
+            if (lower(file) == lower(current)) currentKept = true;
         }
         thumbs_->pause(false);
         if (open && currentKept) {
@@ -1027,7 +1032,7 @@ private:
         if (!change([&](Config& c) { c.setRule({path, name, false}); }) || !move) return;
         // The clip in the editor is held open, which would keep it from moving.
         const auto open = std::find_if(library_.clips().begin(), library_.clips().end(), [&](const Clip& c) { return lower(c.file) == lower(selected_); });
-        if (open != library_.clips().end() && lower(open->exe) == lower(path) && open->game != name && !(exporting_ && exportFrom_ == selected_)) {
+        if (open != library_.clips().end() && lower(open->exe) == lower(path) && open->game != name && !beingExported(selected_)) {
             const Tab tab = tab_;
             close();
             tab_ = tab;
@@ -1229,6 +1234,7 @@ private:
         exportError_.clear();
         cancel_ = false;
         exportingAs_ = preset;
+        exportFrom_ = job.from;
         try {
             job.to = to.empty() ? exportPath(preset) : to;
             exporting_ = true;
@@ -1249,7 +1255,6 @@ private:
                 PostMessageW(h, WM_WAKE, 0, 0);
             });
             exportTo_ = job.to;
-            exportFrom_ = selected_;
         } catch (const std::exception& e) {
             exporting_ = false;
             normalPriority();
@@ -1263,11 +1268,11 @@ private:
         exporting_ = false;
         normalPriority();
         // Another clip may be open by now. The result in the right panel is only for the open clip's own export.
-        const bool own = selected_ == exportFrom_;
+        const bool own = !selected_.empty() && samePath(library_.root() / selected_, exportFrom_);
         if (!exportError_.empty()) {
             if (cancel_) return;
             if (own) exportFailed_ = "Export failed: " + exportError_;
-            else problem_ = "Export of " + utf8(fs::path(exportFrom_).stem()) + " failed: " + exportError_;
+            else problem_ = "Export of " + utf8(exportFrom_.stem()) + " failed: " + exportError_;
         } else if (own) exported_ = exportTo_;
         else note_ = "Exported " + utf8(exportTo_.filename());
     }
@@ -1892,10 +1897,10 @@ private:
                 if (icons && i.indexed && icon("star", at.y + 2 * scale_, i.starred ? "Remove star" : "Star: never deleted by the storage limit",
                                       [&](ImVec2 c, bool on) { star(dl, c, 8 * scale_, i.starred || on ? kStar : kMauve, i.starred); }))
                     starred = i.file;
-                const bool held = exporting_ && exportFrom_ == i.file;
-                if (icons && icon("delete", at.y + row.y - s - 2 * scale_, held ? "Can't be deleted while it is exported" : "Move to the Recycle Bin",
+                const bool held = beingExported(i.file);
+                if (icons && icon("delete", at.y + row.y - s - 2 * scale_, held ? kHeld : "Move to the Recycle Bin",
                          [&](ImVec2 c, bool on) { drawIcon(dl, Icon::Bin, c, 6 * scale_, held ? faded(kMauve, 90) : on ? kProblem : kMauve); }) && !held)
-                    discard_ = {{i.file}, i.name, i.starred, true};
+                    discard_ = {.clips = {i}, .open = true};
                 // Leave the cursor where the row alone would have.
                 ImGui::SetCursorScreenPos(at);
                 ImGui::Dummy(row);
@@ -1958,16 +1963,28 @@ private:
         ImGui::SetNextWindowPos({vp->Pos.x + vp->Size.x / 2, vp->Pos.y + vp->Size.y / 2}, ImGuiCond_Always, {0.5f, 0.5f});
         ImGui::SetNextWindowSize({440 * scale_, 0});
         if (!ImGui::BeginPopupModal("discard", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) return;
-        if (discard_.files.size() == 1) {
-            ImGui::TextWrapped("Move this clip to the Recycle Bin?");
-            ImGui::TextWrapped("%s", discard_.name.c_str());
-            if (discard_.starred) warning("It is starred.");
-        } else {
-            ImGui::TextWrapped("Move %d clips to the Recycle Bin?", int(discard_.files.size()));
-            if (discard_.starred) warning("Starred clips among them: " + std::to_string(discard_.starred));
+        // An export that starts while this is open takes its clip off the list, for good: the text has said so.
+        if (std::erase_if(discard_.clips, [&](const Item& i) { return beingExported(i.file); })) discard_.skipped = true;
+        if (discard_.clips.empty()) {
+            problem_ = kHeld;
+            ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+            return;
         }
+        const auto starred = std::count_if(discard_.clips.begin(), discard_.clips.end(), [](const Item& i) { return i.starred; });
+        if (discard_.clips.size() == 1) {
+            ImGui::TextWrapped("Move this clip to the Recycle Bin?");
+            ImGui::TextWrapped("%s", discard_.clips[0].name.c_str());
+            if (starred) warning("It is starred.");
+        } else {
+            ImGui::TextWrapped("Move %d clips to the Recycle Bin?", int(discard_.clips.size()));
+            if (starred) warning("Starred clips among them: " + std::to_string(starred));
+        }
+        if (discard_.skipped) ImGui::TextWrapped("1 clip is being exported and will be skipped.");
         if (brownButton("Move to Recycle Bin", {190 * scale_, 0})) {
-            later_ = [this, files = discard_.files] { discard(files); };
+            std::vector<std::wstring> files;
+            for (const auto& i : discard_.clips) files.push_back(i.file);
+            later_ = [this, files = std::move(files)] { discard(files); };
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
@@ -3122,9 +3139,8 @@ private:
     std::set<std::wstring> marked_;  // selected in the lists, for all of them at once; selected_ is another matter
     std::wstring anchor_;            // where a Shift+click starts from
     struct Discard {
-        std::vector<std::wstring> files;
-        std::string name;  // of the only one
-        int starred = 0;
+        std::vector<Item> clips;
+        bool skipped = false;  // one more was selected, but it is being exported
         bool open = false;
     } discard_;
     std::unique_ptr<Thumbnails> thumbs_;
@@ -3154,7 +3170,7 @@ private:
     int64_t limitBytes_;
     TrimResult result_;        // these two belong to the export until exportDone_
     std::string exportError_;
-    std::wstring exportFrom_;  // the clip being exported, as in selected_
+    fs::path exportFrom_;      // the full path of the clip being exported
     fs::path exportTo_;
     // The result in the right panel, for the open clip only: the file or why there is none, and what a button there said.
     fs::path exported_;

@@ -263,6 +263,21 @@ static std::wstring onDisk(const fs::path& p) {
     return d.cFileName;
 }
 
+// What keeps a clip from being deleted while it is exported.
+static void paths() {
+    const fs::path clip = L"D:\\Clips\\Hades\\Pok\u00c9mon 1.mp4";
+    CHECK(samePath(clip, clip));
+    CHECK(samePath(clip, L"d:\\clips\\HADES\\pok\u00e9mon 1.MP4"));
+    CHECK(samePath(clip, L"D:/Clips/Hades/Pok\u00c9mon 1.mp4"));
+    CHECK(samePath(clip, L"D:\\Clips\\Other\\..\\.\\Hades\\Pok\u00c9mon 1.mp4"));
+    // The same file after the clip folder was changed to the one above, or to the game's own.
+    CHECK(samePath(clip, fs::path(L"D:\\") / L"clips\\Hades\\Pok\u00c9mon 1.mp4"));
+    CHECK(samePath(clip, fs::path(L"D:\\Clips\\Hades\\") / L"Pok\u00c9mon 1.mp4"));
+    CHECK(!samePath(clip, L"E:\\Clips\\Hades\\Pok\u00c9mon 1.mp4"));  // the same name in another folder
+    CHECK(!samePath(clip, L"D:\\Clips\\Hades\\Pok\u00c9mon 10.mp4"));
+    CHECK(!samePath(clip, L""));
+}
+
 static void capitals(const fs::path& root) {
     put(root / L"hades" / L"hades 2026.mp4", 10);
     put(root / L"hades" / L"my run.mp4", 10);
@@ -417,6 +432,7 @@ int wmain(int argc, wchar_t** argv) {
     const fs::path tmp = fs::canonical(fs::temp_directory_path()) / (L"clipper-test-" + std::to_wstring(GetCurrentProcessId()));
     try {
         config();
+        paths();
         configFile(tmp / L"config");
         detection(tmp / L"detect");
         library(tmp / L"clips");
