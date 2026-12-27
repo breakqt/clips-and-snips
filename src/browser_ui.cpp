@@ -3354,13 +3354,15 @@ private:
     void drawSoundCard(float width) {
         card("Sound", width);
         label("PC sound");
-        const float gap = ImGui::GetStyle().ItemSpacing.x, w = std::floor((ImGui::GetContentRegionAvail().x - gap * 2) / 3);
-        const std::pair<const wchar_t*, const char*> sources[] = {{L"system", "System"}, {L"game", "Game only"}, {L"none", "Off"}};
-        for (const auto& [value, name] : sources) {
-            if (value != sources[0].first) ImGui::SameLine();
+        const float gap = ImGui::GetStyle().ItemSpacing.x, w = std::floor((ImGui::GetContentRegionAvail().x - gap) / 2);
+        const std::pair<const wchar_t*, const char*> sources[] = {{L"system", "System"}, {L"game", "Game only"}, {L"game+discord", "Game + Discord"}, {L"none", "Off"}};
+        ImGui::BeginGroup();  // two rows of two, both beside the label
+        for (int i = 0; const auto& [value, name] : sources) {
+            if (i++ % 2) ImGui::SameLine();
             if (cfg_.audio == value) brownButton(name, {w, 0});
             else if (ImGui::Button(name, {w, 0})) change([&, v = value](Config& c) { c.audio = v; });
         }
+        ImGui::EndGroup();
         drawVolume(0, cfg_.audio != L"none", &Config::soundVolume);
         ImGui::Spacing();
         label("Microphone");
@@ -3373,7 +3375,8 @@ private:
         if (const auto v = choice("##mic", cfg_.microphone, mics)) change([&](Config& c) { c.microphone = *v; });
         drawVolume(1, cfg_.microphone != L"none", &Config::microphoneVolume);
         hint("Volume changes apply within a second, to what is recorded from then on. They don't start the buffer over.");
-        hint("Game only leaves out voice chat and music. On older versions of Windows 10 it records silence.");
+        hint("Game only leaves out voice chat and music. Game + Discord also records the Discord app on its own track, with any stream you watch in it. "
+             "On older versions of Windows 10 both can be silent.");
         ImGui::EndChild();
     }
 

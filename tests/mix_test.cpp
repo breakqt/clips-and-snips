@@ -182,6 +182,70 @@ static void pausedTrack() {
     CHECK(double(want) / kRate >= length && double(want) / kRate < length + 0.1);
 }
 
+static void discordProcess() {
+    // Windows' order is arbitrary, and Discord's updater is not Discord.
+    CHECK(rootDiscord({{30, 20, L"Discord.exe"}, {20, 10, L"discord.exe"}, {10, 1, L"Update.exe"}, {40, 20, L"Discord.exe"}}) == 20);
+    CHECK(rootDiscord({{7, 1, L"DiscordCanary.exe"}}) == 7 && rootDiscord({{8, 1, L"DiscordPTB.exe"}}) == 8);
+    CHECK(rootDiscord({{5, 1, L"chrome.exe"}, {6, 5, L"NotDiscord.exe"}}) == 0 && rootDiscord({}) == 0);
+}
+
+// A process without a window or sound, standing in for Discord.
+static std::atomic<DWORD> g_standIn{0};
+struct StandIn {
+    PROCESS_INFORMATION p{};
+    StandIn() {
+        STARTUPINFOW s{sizeof s};
+        wchar_t cmd[] = L"ping.exe -n 60 127.0.0.1";
+        if (CreateProcessW(nullptr, cmd, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &s, &p)) g_standIn = p.dwProcessId;
+    }
+    ~StandIn() {
+        g_standIn = 0;
+        TerminateProcess(p.hProcess, 0);
+        CloseHandle(p.hThread);
+        CloseHandle(p.hProcess);
+    }
+};
+
+// Discord starts late, ends and comes back; the track has no gap. Needs per-app capture, so Windows 11 or a recent 10.
+static void discordRestarts() {
+    const NoDevices none;
+    std::atomic<int> notices{0};
+    AudioTrack t({AudioSource::Discord, 0, L"", [] { return g_standIn.load(); }}, none, 128000,
+                 [](const std::string& s) { printf("  %s\n", s.c_str()); }, [&](const std::string&) { ++notices; });
+    const auto opened = [&](int n) {
+        for (const double until = nowSec() + 5; t.opens() < n && nowSec() < until;) Sleep(20);
+        return t.opens() == n;
+    };
+    t.keep(30);
+    const double t0 = nowSec();
+    t.start(t0);
+    Sleep(200);
+    CHECK(t.opens() == 0);
+    {
+        StandIn first;
+        CHECK(opened(1));
+        Sleep(200);
+    }
+    Sleep(1300);
+    CHECK(t.opens() == 1);  // gone, and nothing to go to
+    {
+        StandIn second;
+        CHECK(opened(2));
+    }
+    const double length = nowSec() - t0;
+    t.stop(length);
+    CHECK(notices == 0);
+    PacketView p;
+    int64_t want = INT64_MIN;
+    CHECK(t.ring().beginRead());
+    while (t.ring().next(p)) {
+        CHECK(want == INT64_MIN || p.pts == want);
+        want = p.pts + p.duration;
+    }
+    t.ring().endRead();
+    CHECK(double(want) / kRate >= length && double(want) / kRate < length + 0.1);
+}
+
 // A 1 kHz tone in both channels measures as many LUFS as its peak is dBFS, so -16 LUFS is a peak of 0.158.
 static void loudnessOfMix() {
     const auto play = [](float peak, int frames, double seconds, bool normalize) {
@@ -216,6 +280,8 @@ int main() {
     pauses();
     loudnessOfMix();
     pausedTrack();
+    discordProcess();
+    discordRestarts();
     auto game = encoder(192000), mic = encoder(128000);
     std::vector<MixInput> in;
     in.push_back(beep(game.get(), 500, 0.5, 0.4f, 100));

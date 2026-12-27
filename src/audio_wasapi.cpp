@@ -5,7 +5,9 @@
 #include <functiondiscoverykeys_devpkey.h>
 #include <ks.h>
 #include <ksmedia.h>
+#include <algorithm>
 #include <propidl.h>
+#include <tlhelp32.h>
 
 namespace {
 
@@ -136,13 +138,13 @@ std::unique_ptr<WasapiInput> WasapiInput::process(DWORD pid) {
     com_ptr<IActivateAudioInterfaceAsyncOperation> op;
     check(ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, __uuidof(IAudioClient), &v,
                                       handler.get(), op.put()),
-          "game-only audio");
+          "app audio capture");
     if (WaitForSingleObject(handler->done.get(), 5000) != WAIT_OBJECT_0)
-        throw std::runtime_error("game-only audio did not respond");
+        throw std::runtime_error("app audio capture did not respond");
     HRESULT result = E_FAIL;
     com_ptr<::IUnknown> unk;
-    check(op->GetActivateResult(&result, unk.put()), "game-only audio");
-    check(result, "game-only audio");
+    check(op->GetActivateResult(&result, unk.put()), "app audio capture");
+    check(result, "app audio capture");
 
     std::unique_ptr<WasapiInput> in(new WasapiInput);
     in->client_ = unk.as<IAudioClient>();
@@ -151,12 +153,37 @@ std::unique_ptr<WasapiInput> WasapiInput::process(DWORD pid) {
                                   AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK |
                                       AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
                                   kBuffer, 0, &w, nullptr),
-          "start game-only audio");
+          "start app audio capture");
     in->event_.attach(CreateEventW(nullptr, FALSE, FALSE, nullptr));
-    check(in->client_->SetEventHandle(in->event_.get()), "game-only audio event");
-    check(in->client_->GetService(IID_PPV_ARGS(in->capture_.put())), "game-only audio capture");
-    check(in->client_->Start(), "start game-only audio capture");
+    check(in->client_->SetEventHandle(in->event_.get()), "app audio capture event");
+    check(in->client_->GetService(IID_PPV_ARGS(in->capture_.put())), "app audio capture");
+    check(in->client_->Start(), "start app audio capture");
     return in;
+}
+
+DWORD rootDiscord(const std::vector<RunningProcess>& all) {
+    const auto isDiscord = [](const RunningProcess& p) {
+        for (const auto* name : {L"Discord.exe", L"DiscordPTB.exe", L"DiscordCanary.exe"})
+            if (!_wcsicmp(p.exe.c_str(), name)) return true;
+        return false;
+    };
+    for (const auto& p : all)
+        if (isDiscord(p) && std::none_of(all.begin(), all.end(), [&](const RunningProcess& q) {
+                return q.pid == p.parent && q.pid != p.pid && isDiscord(q);
+            }))
+            return p.pid;
+    return 0;
+}
+
+DWORD findDiscord() {
+    const winrt::file_handle snap(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+    if (!snap) return 0;
+    std::vector<RunningProcess> all;
+    PROCESSENTRY32W e{};
+    e.dwSize = sizeof e;
+    for (BOOL more = Process32FirstW(snap.get(), &e); more; more = Process32NextW(snap.get(), &e))
+        all.push_back({e.th32ProcessID, e.th32ParentProcessID, e.szExeFile});
+    return rootDiscord(all);
 }
 
 WasapiInput::~WasapiInput() {

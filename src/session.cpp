@@ -57,16 +57,20 @@ SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, cons
 
     std::optional<AudioDevices> devices;
     AudioTracks tracks;
-    AudioTrack *sound = nullptr, *mic = nullptr;
+    AudioTrack *sound = nullptr, *discord = nullptr, *mic = nullptr;
     if (opt.audio != L"none" || opt.mic != L"none") devices.emplace();
     if (opt.audio != L"none") {
         AudioSource src;
-        if (opt.audio == L"game") {
+        if (opt.audio != L"system") {
             src.kind = AudioSource::Game;
             GetWindowThreadProcessId(hwnd, &src.pid);
         }
         tracks.push_back(std::make_unique<AudioTrack>(src, *devices, 192000, log, hooks.notice));
         sound = tracks.back().get();
+    }
+    if (opt.audio == L"game+discord") {
+        tracks.push_back(std::make_unique<AudioTrack>(AudioSource{AudioSource::Discord}, *devices, 128000, log, hooks.notice));
+        discord = tracks.back().get();
     }
     if (opt.mic != L"none") {
         AudioSource src;
@@ -78,6 +82,7 @@ SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, cons
     const auto setVolumes = [&] {
         if (!opt.controls) return;
         if (sound) sound->setVolume(opt.controls->soundVolume);
+        if (discord) discord->setVolume(opt.controls->soundVolume);
         if (mic) mic->setVolume(opt.controls->micVolume);
     };
     setVolumes();
@@ -208,7 +213,9 @@ SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, cons
         if (begin >= nextLevels) {
             nextLevels = begin + 0.05;
             setVolumes();
-            if (hooks.levels) hooks.levels(sound ? sound->takePeak() : -1.f, mic ? mic->takePeak() : -1.f);
+            float level = sound ? sound->takePeak() : -1.f;
+            if (discord) level = std::max(level, discord->takePeak());
+            if (hooks.levels) hooks.levels(level, mic ? mic->takePeak() : -1.f);
         }
         // A pause cuts the time out of picture and sound alike, so a clip goes straight
         // from the last moment before it to the first one after.

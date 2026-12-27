@@ -15,7 +15,8 @@ struct SessionOptions {
     HWND hwnd = nullptr;
     EncoderConfig video;  // no size = the window's own
     CaptureMode capture = CaptureMode::Auto;
-    std::wstring audio = L"system", mic = L"default";
+    std::wstring audio = L"system";  // or game, game+discord, none
+    std::wstring mic = L"default";
     int keep = 0;     // seconds to buffer; 0 = record straight to `out`
     int seconds = 0;  // 0 = until stopped
     std::string out;

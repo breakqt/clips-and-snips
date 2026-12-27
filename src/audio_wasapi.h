@@ -35,6 +35,14 @@ private:
     std::shared_ptr<std::atomic<unsigned>> changes_;
 };
 
+struct RunningProcess {
+    DWORD pid, parent;
+    std::wstring exe;
+};
+// The Discord process (or PTB, or Canary) that started its others; 0 if there is none.
+DWORD rootDiscord(const std::vector<RunningProcess>& all);
+DWORD findDiscord();  // among what runs now
+
 // One open WASAPI stream. Shared mode, so it never takes a device from a game.
 class WasapiInput {
 public:

@@ -74,7 +74,7 @@ Config Config::parse(const std::string& json) {
     read(o, L"startWithWindows", c.startWithWindows);
     Hotkey::parse(c.hotkey);
     oneOf(L"capture", c.capture, {L"auto", L"wgc", L"dda"});
-    oneOf(L"audio", c.audio, {L"system", L"game", L"none"});
+    oneOf(L"audio", c.audio, {L"system", L"game", L"game+discord", L"none"});
     oneOf(L"recordCodec", c.recordCodec, {L"h264", L"av1"});
     oneOf(L"exportCodec", c.exportCodec, {L"h264", L"av1"});
     if (c.microphone.empty()) throw std::runtime_error("microphone needs a name, default or none");

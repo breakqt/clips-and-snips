@@ -8,6 +8,7 @@
 // sends no packets at all while nothing plays, so this is the normal idle state.
 static constexpr double kQuiet = 0.25;
 static constexpr double kRetry = 1.0;
+static constexpr int kAppFails = 3;  // then it isn't just a process that was starting or ending
 
 static std::wstring lower(std::wstring s) {
     CharLowerBuffW(s.data(), DWORD(s.size()));
@@ -104,6 +105,11 @@ void AudioTrack::loop() {
             slept_ = true;
             break;
         }
+        // Windows doesn't promise an error when the captured process ends.
+        if (in_ && process_ && WaitForSingleObject(process_.get(), 0) == WAIT_OBJECT_0) {
+            closeInput("closed");
+            nextOpen_ = now + kRetry;
+        }
         const unsigned changes = devices_.changes();
         // A change only matters here if it moves this track to another device;
         // openInput works that out. A failed open is retried on a timer.
@@ -168,6 +174,7 @@ AudioDevice AudioTrack::wanted() {
 void AudioTrack::closeInput(const std::string& why) {
     if (!in_) return;
     in_.reset();
+    process_.close();
     openId_.clear();
     live_ = false;
     timeline_.restart();
@@ -175,12 +182,23 @@ void AudioTrack::closeInput(const std::string& why) {
 }
 
 void AudioTrack::openInput(double now) {
+    bool app = false;  // got as far as asking Windows for a single app's sound
     try {
         std::string name;
         if (src_.kind == AudioSource::Game) {
             if (in_) return;  // follows the game itself, whichever device it plays on
+            app = true;
             in_ = WasapiInput::process(src_.pid);
             name = "game audio only";
+        } else if (src_.kind == AudioSource::Discord) {
+            if (in_) return;
+            const DWORD pid = src_.find();
+            if (!pid) throw std::runtime_error("waiting for Discord");
+            process_.attach(OpenProcess(SYNCHRONIZE, FALSE, pid));
+            if (!process_) throw std::runtime_error("Discord's process can't be watched");
+            app = true;
+            in_ = WasapiInput::process(pid);
+            name = "process " + std::to_string(pid);
         } else {
             const AudioDevice d = wanted();
             if (in_ && d.id == openId_) return;
@@ -194,18 +212,24 @@ void AudioTrack::openInput(double now) {
         timeline_.restart();
         balance_.reset();
         live_ = true;
+        appFails_ = 0;
         ++opens_;
         lastProblem_.clear();
         log_(title() + ": " + name);
     } catch (const std::exception& e) {
         in_.reset();
+        process_.close();
         live_ = false;
         nextOpen_ = now + kRetry;
         std::string what = e.what();
         if (what.find("80070005") != std::string::npos)
-            what += "; Windows is blocking microphone access, see Settings > Privacy & security > Microphone";
+            what += app ? "; Windows refused access to the app" : "; Windows is blocking microphone access, see Settings > Privacy & security > Microphone";
         if (what != lastProblem_) log_(title() + ": silent, " + what);
         lastProblem_ = what;
+        // Never the whole PC's sound instead: that would record what was left out on purpose.
+        if (app && ++appFails_ == kAppFails && notice_)
+            notice_("Windows can't capture the sound of a single app here, so clips will be silent where it is missing. "
+                    "This needs Windows 11 or a recent Windows 10. PC sound: System works everywhere.");
     }
 }
 

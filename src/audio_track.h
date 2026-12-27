@@ -9,10 +9,13 @@
 #include <thread>
 
 struct AudioSource {
-    enum Kind { System, Game, DefaultMic, NamedMic } kind = System;
+    enum Kind { System, Game, Discord, DefaultMic, NamedMic } kind = System;
     DWORD pid = 0;         // Game
     std::wstring mic;      // NamedMic: part of its name
-    std::string title() const { return kind == System ? "System audio" : kind == Game ? "Game" : "Microphone"; }
+    DWORD (*find)() = findDiscord;  // Discord: its process now, 0 = not running
+    std::string title() const {
+        return kind == System ? "System audio" : kind == Game ? "Game" : kind == Discord ? "Discord" : "Microphone";
+    }
 };
 
 // One audio track: a device, its place on the video's clock, an AAC encoder,
@@ -23,7 +26,7 @@ public:
     using Log = std::function<void(const std::string&)>;
     using Sink = std::function<void(AVPacket*)>;  // called on the track's thread
 
-    // `notice` is told, on the track's thread, if the track fails for good.
+    // `notice` is told, on the track's thread, if the track fails for good or Windows can't capture a single app.
     AudioTrack(AudioSource src, const AudioDevices& devices, int64_t bitrate, Log log, Log notice = {});
     ~AudioTrack() { stop(0); }
 
@@ -70,6 +73,8 @@ private:
     int64_t framePts_ = 0;
 
     std::unique_ptr<WasapiInput> in_;
+    winrt::handle process_;  // Discord's, while its sound is captured
+    int appFails_ = 0;       // in a row, to capture a single app
     std::wstring openId_, pinnedId_, pinnedName_;
     std::string lastProblem_;
     unsigned seenChanges_ = 0;

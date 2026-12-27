@@ -45,7 +45,7 @@ GPL is fine for personal use. If you later distribute it, the whole app must be 
   | 1440p60 | 50 Mbps | ~375 MB |
   | 4K60 | 80 Mbps | ~600 MB |
 
-- **Audio:** saved clips start with a mix of game and mic, because most players and chat apps play only the first track. The separate game and mic tracks follow it, for editing. A mic that arrives on one side of a stereo input is put on both. Game track defaults to all system audio, which **includes Discord voices**. A "game only" switch uses Windows per-process capture where available.
+- **Audio:** saved clips start with a mix of game and mic, because most players and chat apps play only the first track. The separate game and mic tracks follow it, for editing. A mic that arrives on one side of a stereo input is put on both. Game track defaults to all system audio, which **includes Discord voices**. A "game only" switch uses Windows per-process capture where available, and "game + Discord" adds the Discord app (or PTB or Canary) as a track of its own.
 - **Game detection:** foreground window, local Steam/Epic/GOG/Battle.net/Xbox install data, and Windows' own list of known games. It reads only the process path, never game memory. The buffer runs only while a game is detected, with a manual "capture this window" override.
 - **Wrong guesses:** the Settings tab offers "Rename / reassign" and "Ignore this app". Choices are remembered per exe, with an option to move existing clips.
 - **Portable:** `config.json` sits beside the exe. The log is `ClipsAndSnips.log`, also beside the exe. Clips go to `Videos\Clips and Snips` by default, or to `Videos\Clipper` if that folder exists, so clips from before the rename stay in the library. If a chosen drive is missing, it falls back there and tells you.
@@ -167,7 +167,7 @@ Agreed 2026-12-26, from your mockup. `config.json` stays as the storage; the win
   *Old exports 2026-12-27:* when the tray app starts and after each Discord export, only the 15 newest videos directly in `Exports` stay; older ones are deleted for good. The export just made and files changed in the last minute are spared and not counted, as are files not named the way the app names exports. Nothing is deleted while `clips.json` is missing or damaged. `library_test` covers it; the two calls in the app aren't tested.
 
 Where it differs from the mockup:
-- *Audio:* a System / Game only / Off picker plus the microphone, not three tracks. Recording both would double the game's sound.
+- *Audio:* a System / Game only / Game + Discord / Off picker plus the microphone. System and game are never both recorded, as that would double the game's sound.
 - *Exports:* the size limit and codec, not on/off presets. Lossless or small is chosen per clip.
 - *Skip desktop recording:* left out. Automatic capture already records only games.
 - *Ignored apps:* not "Ignored Apps & Overlays". Ignoring a program doesn't stop its overlay interfering with DDA.

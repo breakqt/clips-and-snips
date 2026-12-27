@@ -46,6 +46,9 @@ static void config() {
     const Config liveBack = Config::parse(live.json());
     CHECK(liveBack.soundVolume == 0 && liveBack.microphoneVolume == 150 && liveBack.pauseWhenMinimized && liveBack.startWithWindows);
     CHECK(liveBack.recordsLike(Config()));
+    Config both;
+    both.audio = L"game+discord";
+    CHECK(Config::parse(both.json()).audio == L"game+discord" && !both.recordsLike(Config()));
     const Config fresh = Config::parse("{}");
     CHECK(fresh.soundVolume == 100 && fresh.microphoneVolume == 100 && !fresh.pauseWhenMinimized && !fresh.startWithWindows);
     CHECK(back.storageLimitBytes() ==512LL * 1024 * 1024);

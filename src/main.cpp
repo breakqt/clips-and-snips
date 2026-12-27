@@ -42,7 +42,8 @@ static void usage() {
          "  --capture MODE   auto, wgc or dda (default auto)\n"
          "  --out FILE       default clip.mp4 (not used with --replay)\n\n"
          "Audio, each on its own track:\n"
-         "  --audio WHAT     system (default, includes voice chat), game (only the game) or none\n"
+         "  --audio WHAT     system (default, includes voice chat), game (only the game),\n"
+         "                   game+discord (two tracks) or none\n"
          "  --mic NAME       default, none, or part of a name from --list-mics. A mic chosen by\n"
          "                   name goes silent when unplugged; it never switches to another one\n"
          "  --list-mics      show the connected microphones\n\n"
@@ -105,8 +106,8 @@ static int run(int argc, wchar_t** argv) {
         for (const auto& m : AudioDevices().microphones()) puts(utf8(m.name).c_str());
         return 0;
     }
-    if (audio != L"system" && audio != L"game" && audio != L"none")
-        throw std::runtime_error("--audio must be system, game or none");
+    if (audio != L"system" && audio != L"game" && audio != L"game+discord" && audio != L"none")
+        throw std::runtime_error("--audio must be system, game, game+discord or none");
     if (mic.empty()) throw std::runtime_error("--mic needs a name, default or none");
     if (find.empty() == !foreground) {
         usage();

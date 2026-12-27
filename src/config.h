@@ -21,7 +21,7 @@ struct Config {
     std::wstring encoder;    // empty = detect
     std::wstring recordCodec = L"h264";  // or av1: sharper, falls back to h264 if the GPU can't
     std::wstring capture = L"auto";
-    std::wstring audio = L"system";
+    std::wstring audio = L"system";  // or game, game+discord, none
     std::wstring microphone = L"default";
     std::wstring clipFolder;    // empty = ClipLibrary::defaultFolder(); relative = beside the exe
     double storageLimitGB = 0;  // 0 = never delete anything
