@@ -451,6 +451,7 @@ private:
         });
         if (asian)
             for (const auto* f : {L"YuGothM.ttc", L"msyh.ttc", L"malgun.ttf"}) add(f, true);
+        if (add(L"seguisb.ttf", false)) titleFont_ = ImGui::GetIO().Fonts->Fonts.back();
     }
 
     // 1440x900 at 150% is taller than a 1080p screen, and the default position can push it off an edge.
@@ -1962,7 +1963,15 @@ private:
         const ImGuiViewport* vp = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos({vp->Pos.x + vp->Size.x / 2, vp->Pos.y + vp->Size.y / 2}, ImGuiCond_Always, {0.5f, 0.5f});
         ImGui::SetNextWindowSize({440 * scale_, 0});
-        if (!ImGui::BeginPopupModal("discard", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) return;
+        const float pad = std::floor(20 * scale_);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {pad, pad});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, ImGui::GetStyle().PopupRounding);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1);
+        ImGui::PushStyleColor(ImGuiCol_Border, faded(kMauve, 70));
+        const bool shows = ImGui::BeginPopupModal("discard", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove);
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar(3);
+        if (!shows) return;
         // An export that starts while this is open takes its clip off the list, for good: the text has said so.
         if (std::erase_if(discard_.clips, [&](const Item& i) { return beingExported(i.file); })) discard_.skipped = true;
         if (discard_.clips.empty()) {
@@ -1972,23 +1981,45 @@ private:
             return;
         }
         const auto starred = std::count_if(discard_.clips.begin(), discard_.clips.end(), [](const Item& i) { return i.starred; });
-        if (discard_.clips.size() == 1) {
-            ImGui::TextWrapped("Move this clip to the Recycle Bin?");
+        const size_t count = discard_.clips.size();
+        ImGui::PushFont(titleFont_, ImGui::GetStyle().FontSizeBase * 1.1f);
+        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32_WHITE);
+        ImGui::TextWrapped("%s", count == 1 ? "Move clip to Recycle Bin?" : ("Move " + std::to_string(count) + " clips to Recycle Bin?").c_str());
+        ImGui::PopStyleColor();
+        ImGui::PopFont();
+
+        ImGui::PushStyleColor(ImGuiCol_Text, kMauve);
+        if (count == 1) {
             ImGui::TextWrapped("%s", discard_.clips[0].name.c_str());
-            if (starred) warning("It is starred.");
+            if (starred) ImGui::TextWrapped("It is starred.");
         } else {
-            ImGui::TextWrapped("Move %d clips to the Recycle Bin?", int(discard_.clips.size()));
-            if (starred) warning("Starred clips among them: " + std::to_string(starred));
+            int64_t bytes = 0;
+            for (const auto& i : discard_.clips) bytes += i.bytes;
+            ImGui::TextWrapped("%s in total", megabytes(bytes).c_str());
+            if (starred) ImGui::TextWrapped("Starred clips among them: %d", int(starred));
         }
         if (discard_.skipped) ImGui::TextWrapped("1 clip is being exported and will be skipped.");
-        if (brownButton("Move to Recycle Bin", {190 * scale_, 0})) {
+        ImGui::PopStyleColor();
+
+        ImGui::Dummy({0, std::floor(4 * scale_)});
+        const ImVec2 size{std::floor(90 * scale_), 0};
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - size.x * 2 - ImGui::GetStyle().ItemSpacing.x);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
+        // A step lighter than usual, as the box itself has the colour of a button.
+        ImGui::PushStyleColor(ImGuiCol_Button, kPanelHover);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kPanelActive);
+        const bool cancel = ImGui::Button("Cancel", size) || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+        ImGui::PopStyleColor(2);
+        ImGui::SameLine();
+        const bool confirm = brownButton("Delete", size) || ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
+                             ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
+        ImGui::PopStyleVar();
+        if (confirm && !cancel) {
             std::vector<std::wstring> files;
             for (const auto& i : discard_.clips) files.push_back(i.file);
             later_ = [this, files = std::move(files)] { discard(files); };
-            ImGui::CloseCurrentPopup();
         }
-        ImGui::SameLine();
-        if (ImGui::Button("Cancel", {100 * scale_, 0}) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+        if (confirm || cancel) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 
@@ -3143,6 +3174,7 @@ private:
         bool skipped = false;  // one more was selected, but it is being exported
         bool open = false;
     } discard_;
+    ImFont* titleFont_ = nullptr;  // semibold; null = the usual one
     std::unique_ptr<Thumbnails> thumbs_;
 
     Tab tab_ = Tab::Library;
