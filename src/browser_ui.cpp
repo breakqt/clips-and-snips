@@ -1060,19 +1060,6 @@ private:
         player_->seek(t);
     }
 
-    void setIn(double t) {
-        in_ = std::clamp(t, 0.0, std::max(0.0, player_->duration() - player_->frameTime()));
-        if (out_ > in_) return;
-        out_ = player_->duration();
-        retarget();
-    }
-
-    void setOut(double t) {
-        out_ = std::clamp(t, player_->frameTime(), player_->duration());
-        if (in_ >= out_) in_ = 0;
-        retarget();
-    }
-
     void keys() {
         const auto& io = ImGui::GetIO();
         if (io.WantTextInput || io.KeyCtrl || io.KeyAlt || !player_ || tab_ != Tab::Editor) return;
@@ -1080,8 +1067,6 @@ private:
         const auto hit = [](ImGuiKey k, bool repeat = false) { return ImGui::IsKeyPressed(k, repeat); };
         const auto [from, to] = player_->shownFrame();
         if (hit(ImGuiKey_Space)) playPause();
-        if (hit(ImGuiKey_I)) setIn(from);
-        if (hit(ImGuiKey_O)) setOut(to);  // the picture showing is the last one kept
         if (hit(ImGuiKey_LeftArrow, true)) jump(from - 1);
         if (hit(ImGuiKey_RightArrow, true)) jump(from + 1);
         if (hit(ImGuiKey_Comma, true)) step(from - 0.002);
@@ -2244,19 +2229,11 @@ private:
 
     void drawTimelineControls() {
         const float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
-        const auto [from, to] = player_->shownFrame();
-        if (ImGui::Button("Mark in")) setIn(from);
-        ImGui::SetItemTooltip("Start the trim at this picture (I)");
-        ImGui::SameLine();
-        if (ImGui::Button("Mark out")) setOut(to);
-        ImGui::SetItemTooltip("End the trim at this picture (O)");
-        ImGui::SameLine();
         ImGui::AlignTextToFramePadding();
         ImGui::TextColored(ImColor(kTaupe), " ? ");
         ImGui::SetItemTooltip("Space: play or pause\n"
                               "Left / Right: one second\n"
                               ", / . : one frame\n"
-                              "I / O: mark in or out\n"
                               "Home / End: go to the start or end\n"
                               "S: star the clip\n"
                               "Esc: close the clip\n"
