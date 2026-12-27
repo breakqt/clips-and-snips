@@ -299,6 +299,41 @@ static void capitals(const fs::path& root) {
     CHECK(lib.countElsewhere(L"C:\\h.exe", L"Hades") == 0 && lib.usage().total == 20);
 }
 
+// Renaming one clip, and filing chosen clips under another game.
+static void renaming(const fs::path& root) {
+    put(root / L"API" / L"API 1.mp4", 10);
+    put(root / L"API" / L"API 2.mp4", 10);
+    put(root / L"Valley" / L"Valley 1.mp4", 10);
+    put(root / L"Exports" / L"mine.mp4", 10);
+    ClipLibrary lib(root);
+    lib.add(root / L"API" / L"API 1.mp4", L"API", L"C:\\a.exe");
+    lib.add(root / L"API" / L"API 2.mp4", L"API", L"C:\\b.exe");
+    lib.add(root / L"Valley" / L"Valley 1.mp4", L"Valley", L"C:\\v.exe");
+    lib.setStarred(L"API\\API 1.mp4", true);
+    const auto throws = [&](const std::wstring& file, const std::wstring& name) {
+        try {
+            lib.rename(file, name);
+            return false;
+        } catch (const std::runtime_error&) {
+            return true;
+        }
+    };
+
+    CHECK(lib.rename(L"api\\api 1.mp4", L"Best: run?") == L"api\\Best - run.mp4");
+    CHECK(lib.clips()[0].starred && fs::exists(root / L"API" / L"Best - run.mp4") && lib.usage().total == 30);
+    CHECK(throws(L"API\\API 2.mp4", L"best - RUN") && throws(L"API\\API 2.mp4", L" ?. ") && fs::exists(root / L"API" / L"API 2.mp4"));
+    CHECK(lib.rename(L"API\\API 2.mp4", L"api 2") == L"API\\api 2.mp4" && onDisk(root / L"API" / L"API 2.mp4") == L"api 2.mp4");
+    CHECK(lib.rename(L"API\\api 2.mp4", L"API 2") == L"API\\API 2.mp4");
+    CHECK(lib.rename(L"Exports\\mine.mp4", L"yours") == L"Exports\\yours.mp4" && lib.clips().size() == 3);
+
+    auto m = lib.moveFiles({L"API\\api 2.MP4", L"Exports\\yours.mp4"}, L"Valley");
+    CHECK(m.moved == 1 && m.failed == 0 && m.files.size() == 1 && m.files[0].second == L"Valley\\Valley 2.mp4");
+    CHECK(lib.clips()[0].game == L"API" && lib.clips()[1].game == L"Valley" && fs::exists(root / L"Exports" / L"yours.mp4"));
+    m = lib.moveFiles({L"API\\Best - run.mp4"}, L"Valley");
+    CHECK(m.moved == 1 && !fs::exists(root / L"API") && lib.games() == std::vector<std::wstring>{L"Valley"});
+    CHECK(ClipLibrary(root).clips()[0].starred && ClipLibrary(root).clips()[0].file == L"Valley\\Best - run.mp4");
+}
+
 // The index goes bad while the app is running, not before it starts.
 static void damagedLater(const fs::path& root) {
     const fs::path index = root / L"clips.json";
@@ -437,6 +472,7 @@ int wmain(int argc, wchar_t** argv) {
         detection(tmp / L"detect");
         library(tmp / L"clips");
         capitals(tmp / L"capitals");
+        renaming(tmp / L"renaming");
         damagedLater(tmp / L"damaged");
         defaultFolder(tmp / L"videos");
         recorderLink();

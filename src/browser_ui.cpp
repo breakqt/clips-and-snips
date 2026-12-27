@@ -73,10 +73,11 @@ enum class Tab { Library, Editor, Settings };
 // is ever deleted, so there is nothing to protect.
 struct Item {
     std::wstring file, key;  // key also changes when the file does
-    std::string name, group, info;
+    std::string name, group, info, day;  // the last: as in localTime()
     fs::file_time_type time;
     int64_t bytes = 0;
     bool indexed = false, starred = false;
+    bool exported = false;  // in the folder for exports
 };
 
 static std::string clock(double t, bool fraction = true) {
@@ -119,6 +120,31 @@ static std::string localTime(fs::file_time_type time) {
     char buf[32];
     snprintf(buf, sizeof buf, "%04d-%02d-%02d %02d:%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute);
     return buf;
+}
+
+// Today, Yesterday or the date in full, of a day as in localTime().
+static std::string dayName(const std::string& day) {
+    SYSTEMTIME t{};
+    GetLocalTime(&t);
+    t.wHour = 12;  // so that a day of 23 or 25 hours doesn't matter
+    FILETIME f;
+    SystemTimeToFileTime(&t, &f);
+    for (const char* name : {"Today", "Yesterday"}) {
+        char buf[32];
+        snprintf(buf, sizeof buf, "%04d-%02d-%02d", t.wYear, t.wMonth, t.wDay);
+        if (day == buf) return name;
+        const uint64_t before = ((uint64_t(f.dwHighDateTime) << 32) | f.dwLowDateTime) - 864'000'000'000;
+        f = {DWORD(before), DWORD(before >> 32)};
+        FileTimeToSystemTime(&f, &t);
+    }
+    int year = 0, month = 0, date = 0;
+    if (sscanf_s(day.c_str(), "%d-%d-%d", &year, &month, &date) != 3) return day;
+    t = {};
+    t.wYear = WORD(year);
+    t.wMonth = WORD(month);
+    t.wDay = WORD(date);
+    wchar_t text[64];
+    return GetDateFormatEx(L"en-CA", 0, &t, L"dddd, MMMM d, yyyy", text, int(std::size(text)), nullptr) ? utf8(text) : day;
 }
 
 // What an encoded export came out as, and what fitting it took if it had a limit.
@@ -365,6 +391,10 @@ public:
                 if (file_.changed()) {
                     loadConfig();
                     busy_ = kSettle;
+                }
+                if (startingUntil_ && nowSec() >= startingUntil_) {
+                    startingUntil_ = 0;
+                    busy_ = std::max(busy_, 2);  // the button is back if nothing came of it
                 }
                 if (auto now = readRecorder(); now != recorder_) {
                     recorder_ = std::move(now);
@@ -633,9 +663,11 @@ private:
             i.starred = i.indexed && c->second->starred;
             const fs::path rel(i.file);
             i.group = i.indexed ? utf8(c->second->game) : rel.has_parent_path() ? utf8(*rel.begin()) : "Other files";
+            i.exported = !i.indexed && lower(*rel.begin()) == L"exports";
             i.bytes = bytes;
             i.info = megabytes(bytes);
             i.time = time;
+            i.day = localTime(time).substr(0, 10);
             items_.push_back(std::move(i));
         }
         std::sort(items_.begin(), items_.end(), [](const Item& a, const Item& b) { return a.time > b.time; });
@@ -684,7 +716,47 @@ private:
         picture_->clear();
         selected_.clear();
         dragging_ = 0;
+        solo_ = -1;
+        titling_ = false;
         tab_ = Tab::Library;
+    }
+
+    // The editor holds its clip open, which would keep that file from being moved. This closes it and
+    // remembers how it was edited, if it is one of `files`; takeBack() opens it again.
+    struct Held {
+        std::wstring file;
+        double in = 0, out = 0, at = 0, viewFrom = 0, viewLength = 1;
+        std::vector<std::pair<bool, float>> sound;  // muted and volume of each track
+        int solo = -1;
+        std::vector<bool> soloWas;
+        Tab tab = Tab::Library;
+    };
+    std::optional<Held> letGo(const std::vector<std::wstring>& files) {
+        if (selected_.empty() || beingExported(selected_) ||
+            std::none_of(files.begin(), files.end(), [now = lower(selected_)](const auto& f) { return lower(f) == now; }))
+            return std::nullopt;
+        Held h{selected_, in_, out_, player_ ? player_->position() : 0, viewFrom_, viewLength_, {}, solo_, soloWas_, tab_};
+        if (player_)
+            for (const auto& t : player_->tracks()) h.sound.emplace_back(t.muted, t.volume);
+        close();
+        tab_ = h.tab;
+        return h;
+    }
+
+    void takeBack(const Held& h, const std::wstring& file) {
+        open(file);
+        tab_ = h.tab;
+        if (!player_) return;
+        in_ = h.in;
+        out_ = h.out;
+        setView(h.viewLength, h.viewFrom, 0);
+        for (size_t i = 0; i < std::min(h.sound.size(), player_->tracks().size()); ++i) {
+            player_->tracks()[i].muted = h.sound[i].first;
+            player_->tracks()[i].volume = h.sound[i].second;
+        }
+        solo_ = h.solo;
+        soloWas_ = h.soloWas;
+        player_->seek(h.at);
     }
 
     // Stars the marked clips, or takes the stars off if all have one.
@@ -725,19 +797,7 @@ private:
     void discard(const std::vector<std::wstring>& files) {
         problem_.clear();
         note_.clear();
-        // The editor holds its clip open, which would keep it from moving.
-        const std::wstring current = selected_;
-        const bool open = !current.empty() && !beingExported(current) &&
-                          std::any_of(files.begin(), files.end(), [&](const auto& f) { return lower(f) == lower(current); });
-        const double in = in_, out = out_, at = open && player_ ? player_->position() : 0;
-        std::vector<std::pair<bool, float>> sound;  // muted and volume of each track
-        const Tab tab = tab_;
-        if (open) {
-            if (player_)
-                for (const auto& t : player_->tracks()) sound.emplace_back(t.muted, t.volume);
-            close();
-            tab_ = tab;
-        }
+        const auto held = letGo(files);
         std::string failed;  // the first reason
         size_t kept = 0;
         bool currentKept = false;
@@ -761,26 +821,100 @@ private:
                 continue;
             }
             if (!kept++) failed = why;
-            if (lower(file) == lower(current)) currentKept = true;
+            if (held && lower(file) == lower(held->file)) currentKept = true;
         }
         thumbs_->pause(false);
-        if (open && currentKept) {
-            this->open(current);
-            tab_ = tab;
-            if (player_) {
-                in_ = in;
-                out_ = out;
-                for (size_t i = 0; i < std::min(sound.size(), player_->tracks().size()); ++i) {
-                    player_->tracks()[i].muted = sound[i].first;
-                    player_->tracks()[i].volume = sound[i].second;
-                }
-                player_->seek(at);
-            }
-        }
+        if (held && currentKept) takeBack(*held, held->file);
         if (kept) problem_ = (files.size() == 1 ? "Not deleted: " : std::to_string(kept) + " of " + std::to_string(files.size()) + " not deleted: ") + failed;
         else note_ = "In the Recycle Bin: " + (files.size() == 1 ? utf8(fs::path(files[0]).stem()) : std::to_string(files.size()) + " clips");
         // Their entries in the index go with the next clip that is saved, like that of a clip deleted in Explorer.
         scan();
+    }
+
+    // Renames or moves files with `move`, while nothing here has them open. The clip in the editor stays there.
+    void relocate(std::vector<std::wstring> files, const std::function<ClipLibrary::Moved(const std::vector<std::wstring>&)>& move) {
+        problem_.clear();
+        note_.clear();
+        std::string failed;
+        if (std::erase_if(files, [&](const auto& f) { return beingExported(f); })) failed = "The clip that is being exported stays as it is.";
+        if (!files.empty()) {
+            const auto held = letGo(files);
+            const auto result = std::tuple(exported_, exportFailed_, exportSaid_);
+            std::wstring now = held ? held->file : L"";
+            ClipLibrary::Moved m;
+            thumbs_->pause(true);
+            try {
+                m = move(files);
+                if (m.failed) failed = std::to_string(m.failed) + " clip(s) are in use and stayed where they were.";
+            } catch (const std::exception& e) {
+                failed = std::string("Not renamed: ") + e.what();
+            }
+            thumbs_->pause(false);
+            for (const auto& [from, to] : m.files)
+                if (held && lower(from) == lower(held->file)) now = to;
+            if (held) {
+                takeBack(*held, now);
+                std::tie(exported_, exportFailed_, exportSaid_) = result;
+            }
+            for (const auto& [from, to] : m.files)
+                if (samePath(library_.root() / from, exported_)) {
+                    exported_ = library_.root() / to;
+                    break;
+                }
+        }
+        if (!failed.empty()) problem_ = failed;
+        scan();
+    }
+
+    void renameClip(const std::wstring& file, const std::wstring& name) {
+        relocate({file}, [&](const auto&) {
+            return ClipLibrary::Moved{1, 0, {{file, library_.rename(file, name)}}};
+        });
+    }
+
+    // A game that is already there keeps its own spelling, so that a merge doesn't end as two groups.
+    std::wstring knownGame(const std::wstring& name, const std::wstring& except = L"") const {
+        for (const auto& g : library_.games())
+            if (g != except && lower(g) == lower(name)) return g;
+        return name;
+    }
+
+    void reassign(const std::vector<std::wstring>& files, const std::wstring& name) {
+        relocate(files, [&, game = knownGame(name)](const auto& f) { return library_.moveFiles(f, game); });
+    }
+
+    // Also merges, if there already is a game of the new name. New clips from `apps` follow.
+    void renameGame(const std::wstring& from, const std::wstring& name, const std::vector<std::wstring>& apps) {
+        const std::wstring to = knownGame(name, from);
+        if (to == from) return;
+        std::vector<std::wstring> files;
+        for (const auto& c : library_.clips())
+            if (c.game == from) files.push_back(c.file);
+        // First, so that a clip saved meanwhile goes to the right place.
+        const bool ruled = apps.empty() || change([&](Config& c) {
+            for (const auto& exe : apps) c.setRule({exe, to, false});
+        });
+        const bool shown = group_ == utf8(from);
+        relocate(std::move(files), [&](const auto& f) { return library_.moveFiles(f, to); });
+        if (shown && groups_.contains(utf8(to))) group_ = utf8(to);
+        if (!ruled && problem_.empty()) problem_ = "New clips keep the old name. " + settingsProblem_;
+    }
+
+    // The apps whose clips belong to this game: by a rule, or without one because most of their clips
+    // are in it. An app with a single clip that was filed here by hand isn't one of them.
+    std::vector<std::wstring> appsOf(const std::wstring& game) const {
+        std::vector<std::wstring> out;
+        for (const auto& r : cfg_.apps)
+            if (!r.ignore && r.name == game) out.push_back(r.exe);
+        std::map<std::wstring, int> balance;
+        for (const auto& c : library_.clips())
+            if (!c.exe.empty()) balance[lower(c.exe)] += c.game == game ? 1 : -1;
+        for (const auto& c : library_.clips())
+            if (const auto b = balance.find(lower(c.exe)); b != balance.end()) {
+                if (b->second > 0 && !cfg_.rule(c.exe)) out.push_back(c.exe);
+                balance.erase(b);
+            }
+        return out;
     }
 
     // The clip and its trim stay as they are for the way back.
@@ -980,6 +1114,27 @@ private:
         if (!requestCapture(target)) settingsProblem_ = "The recorder can't be reached.";
     }
 
+    // The recorder is this exe without arguments, a process of its own that has no window. It shows here once it is up.
+    void startRecorder() {
+        settingsProblem_.clear();
+        if (const winrt::handle other(OpenMutexW(SYNCHRONIZE, FALSE, kRecorderMutex)); other) {
+            settingsProblem_ = "A recorder that this window can't talk to is already running. Close it from its dot in the tray first.";
+            return;
+        }
+        const std::wstring exe = ownExe(), folder = fs::path(exe).parent_path();
+        std::wstring command = L"\"" + exe + L"\"";
+        STARTUPINFOW si{sizeof si};
+        PROCESS_INFORMATION pi{};
+        // The priority is given, as it would take over the low one this window has during an export.
+        if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, NORMAL_PRIORITY_CLASS, nullptr, folder.c_str(), &si, &pi)) {
+            settingsProblem_ = "The recorder didn't start (error " + std::to_string(GetLastError()) + ").";
+            return;
+        }
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        startingUntil_ = nowSec() + 5;
+    }
+
     void ignoreApp(const std::wstring& exe) {
         change([&](Config& c) { c.setRule({exe, L"", true}); });
     }
@@ -1004,6 +1159,8 @@ private:
         ignoreApp(exe);
     }
 
+    enum class Naming { App, Clip, Clips, Game };  // what the box for a new name is about
+
     void askRename(const std::wstring& path, const std::wstring& game) {
         settingsProblem_.clear();
         rename_ = {};
@@ -1016,17 +1173,46 @@ private:
         } catch (const std::exception& e) {
             settingsProblem_ = std::string("The clip folder can't be read: ") + e.what();
         }
-        for (const auto& r : cfg_.apps)
-            if (!r.ignore && std::find(rename_.games.begin(), rename_.games.end(), r.name) == rename_.games.end()) rename_.games.push_back(r.name);
+        addRuledGames();
         rename_.move = rename_.existing > 0;
         setRenameText(game);
         rename_.open = true;
     }
 
-    void setRenameText(const std::wstring& name) {
-        // Three bytes at most for each of these, so nothing is cut in the middle of a letter.
-        snprintf(rename_.name, sizeof rename_.name, "%s", utf8(name.substr(0, 127)).c_str());
+    void addRuledGames() {
+        for (const auto& r : cfg_.apps)
+            if (!r.ignore && std::find(rename_.games.begin(), rename_.games.end(), r.name) == rename_.games.end()) rename_.games.push_back(r.name);
     }
+
+    // The same box for clips in the library: a new name for one, another game for some, or a new name for a game.
+    void askRename(Naming what, std::vector<std::wstring> files, const std::wstring& name) {
+        rename_ = {};
+        rename_.what = what;
+        rename_.files = std::move(files);
+        rename_.from = name;
+        if (what != Naming::Clip) {
+            rename_.games = library_.games();
+            addRuledGames();
+        }
+        if (what == Naming::Game) rename_.apps = appsOf(name);
+        rename_.move = !rename_.apps.empty();
+        setRenameText(name);
+        rename_.open = true;
+    }
+
+    // Three bytes at most for each of these, so nothing is cut in the middle of a letter.
+    static constexpr size_t kLongestName = 255;
+    using NameText = char[kLongestName * 3 + 1];
+    static void setText(NameText& to, const std::wstring& name) {
+        snprintf(to, sizeof to, "%s", utf8(name.substr(0, kLongestName)).c_str());
+    }
+    static std::wstring trimmed(const char* text) {
+        std::wstring name = wide(text);
+        while (!name.empty() && name.back() == L' ') name.pop_back();
+        while (!name.empty() && name.front() == L' ') name.erase(0, 1);
+        return name;
+    }
+    void setRenameText(const std::wstring& name) { setText(rename_.name, name); }
 
     // The recorder reads the new name from config.json; the clips are moved from here.
     void rename(const std::wstring& path, const std::wstring& name, bool move) {
@@ -1292,10 +1478,13 @@ private:
     // How large an export would be as the trim stands now, and what it does to the clip. The second is for the tooltip.
     using Forecast = std::pair<std::string, std::string>;
 
-    // With the length that is kept, once that isn't the whole clip.
-    std::string outputLabel() const {
-        const bool trimmed = in_ > 0 || out_ < player_->duration();
-        return trimmed ? "Output: " + clock(out_ - in_) + " \xC2\xB7 " : "Output: ";
+    static constexpr char kOutput[] = "Output: ";
+
+    // What the trim keeps: from, to and how long that is.
+    std::string trimLabel() const {
+        char length[32];
+        snprintf(length, sizeof length, " \xC2\xB7 %.1fs", std::max(0.0, out_ - in_));
+        return clock(in_) + " \xE2\x86\x92 " + clock(out_) + length;
     }
 
     Forecast losslessForecast(int unmuted) const {
@@ -1303,7 +1492,7 @@ private:
         // videoRate() is what H.264 would need; this is a copy, so its real size counts.
         const double video = double(player_->videoRate(start, out_)) * (player_->codec() == AV_CODEC_ID_AV1 ? kAv1Rate : 1);
         const int sound = !unmuted ? 0 : separate_ && unmuted > 1 ? unmuted + 1 : 1;
-        const std::string text = outputLabel() + "~" + megabytes(int64_t((video + sound * 192'000.0) * seconds / 8)) + " \xC2\xB7 lossless";
+        const std::string text = std::string(kOutput) + "~" + megabytes(int64_t((video + sound * 192'000.0) * seconds / 8)) + " \xC2\xB7 lossless";
         if (in_ - start < 0.05) return {text, "Starts exactly at your mark."};
         char early[48];
         snprintf(early, sizeof early, " \xC2\xB7 starts %.1f s early", in_ - start);
@@ -1321,7 +1510,7 @@ private:
         const auto bytes = int64_t(double(p.videoRate + (anySound() ? p.audioRate : 0)) * (out_ - in_) / 8);
         char buf[64];
         snprintf(buf, sizeof buf, "%d\xC3\x97%d \xC2\xB7 %.4g fps \xC2\xB7 ~", p.width, p.height, double(p.fps) / p.every);
-        const std::string text = outputLabel() + buf + megabytes(bytes);
+        const std::string text = std::string(kOutput) + buf + megabytes(bytes);
         snprintf(buf, sizeof buf, "The clip is %ld\xC3\x97%ld. Encoded at %.0f Mbps.", s.cx, s.cy, double(p.videoRate) / 1e6);
         return {text, buf};
     }
@@ -1336,7 +1525,7 @@ private:
         }
         const auto bytes = int64_t(double(p->videoRate + (anySound() ? p->audioRate : 0)) * (out_ - in_) / 8);
         // Resolution and frame rate only show when the export lowers them.
-        std::string text = outputLabel(), detail;
+        std::string text = kOutput, detail;
         if (p->width < s.cx || p->height < s.cy) {
             snprintf(buf, sizeof buf, "%d\xC3\x97%d \xC2\xB7 ", p->width, p->height);
             text += buf;
@@ -1358,12 +1547,14 @@ private:
 
     // One line right above the Export button, or two in a narrow panel. The room is always
     // that of the longest forecast, so the buttons stay put while the trim is dragged.
-    static void drawForecast(const Forecast& forecast) {
-        const char* longest = "Output: 0:00.0 \xC2\xB7 0000\xC3\x97" "0000 \xC2\xB7 000 fps \xC2\xB7 ~000 MB (slightly soft motion)";
+    void drawForecast(const Forecast& forecast) const {
+        const char* longest = "Output: 0000\xC3\x97" "0000 \xC2\xB7 000 fps \xC2\xB7 ~000 MB (slightly soft motion)";
         const float width = ImGui::GetContentRegionAvail().x;
         const float room = ImGui::CalcTextSize(longest, nullptr, false, width).y;
         const float height = ImGui::CalcTextSize(forecast.first.c_str(), nullptr, false, width).y;
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + std::max(0.f, room - height));
+        ImGui::TextUnformatted(trimLabel().c_str());
+        ImGui::SetItemTooltip("What the trim keeps: start, end and length.");
         ImGui::TextWrapped("%s", forecast.first.c_str());
         if (!forecast.second.empty()) ImGui::SetItemTooltip("%s", forecast.second.c_str());
     }
@@ -1501,6 +1692,27 @@ private:
 
     bool listed(const Item& i) const { return (group_.empty() || i.group == group_) && (!starredOnly_ || i.starred); }
 
+    enum Sort { Newest, Oldest, Largest, Name };
+    static void sortCombo(int& sort, int choices) {
+        static constexpr const char* kSorts[] = {"Newest", "Oldest", "Largest", "Name"};
+        if (!ImGui::BeginCombo("##sort", kSorts[sort])) return;
+        for (int i = 0; i < choices; ++i)
+            if (listRow(kSorts[i], i == sort)) sort = i;
+        ImGui::EndCombo();
+    }
+
+    // What the search and the filters leave, in this order.
+    std::vector<const Item*> found(int sort) const {
+        const std::wstring find = lower(wide(search_));
+        std::vector<const Item*> list;
+        for (const auto& i : items_)
+            if (listed(i) && (find.empty() || lower(wide(i.name + "\n" + i.group)).find(find) != std::wstring::npos)) list.push_back(&i);
+        if (sort == Oldest) std::reverse(list.begin(), list.end());
+        if (sort == Largest) std::stable_sort(list.begin(), list.end(), [](auto* a, auto* b) { return a->bytes > b->bytes; });
+        if (sort == Name) std::stable_sort(list.begin(), list.end(), [](auto* a, auto* b) { return a->name < b->name; });
+        return list;
+    }
+
     // ---- marking several clips
 
     // Only clips that show in the list stay marked, so nothing out of sight is changed.
@@ -1592,22 +1804,29 @@ private:
     }
 
     void drawClips() {
-        std::vector<const Item*> list;
-        ImGui::SetNextItemWidth(260 * scale_);
+        ImGui::SetNextItemWidth(200 * scale_);
+        ImGui::InputTextWithHint("##search", "Search clips", search_, sizeof search_);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(200 * scale_);
         gameCombo();
         ImGui::SameLine();
-        ImGui::Checkbox("Starred only", &starredOnly_);
-        for (const auto& i : items_)
-            if (listed(i)) list.push_back(&i);
+        if (marked_.empty()) {
+            ImGui::SetNextItemWidth(110 * scale_);
+            sortCombo(gridSort_, 3);
+            ImGui::SameLine();
+            ImGui::Checkbox("Starred only", &starredOnly_);
+            ImGui::SameLine();
+            if (ImGui::Checkbox("Hide exports", &hideExports_) && hideExports_ && group_ == "Exports") group_.clear();
+        }
+        auto list = found(gridSort_);
+        if (hideExports_) std::erase_if(list, [](const Item* i) { return i->exported; });
+        const bool marking = !marked_.empty();
         keepMarks(list);
         markKeys(list);
-        if (!marked_.empty()) {
-            ImGui::SameLine(0, 24 * scale_);
-            drawMarkBar(list);
-        }
+        // In place of the filters, as a small window has no room for both.
+        if (marking) drawMarkBar(list);
         // The open clip's export can fail while the library shows.
         if (const std::string& problem = problem_.empty() ? exportFailed_ : problem_; !problem.empty()) {
-            ImGui::SameLine();
             ImGui::TextColored(ImColor(kProblem), "%s", problem.c_str());
             ImGui::SetItemTooltip("%s", problem.c_str());
         }
@@ -1622,39 +1841,66 @@ private:
         const float w = std::floor((all - gap * float(columns - 1)) / float(columns)), h = std::floor(w * 9 / 16);
         const float line = ImGui::GetTextLineHeight();
         const ImVec2 cell{w, h + line * 2 + 8 * scale_};
+        const float below = cell.y + ImGui::GetStyle().ItemSpacing.y;
 
         std::wstring opened, starred, boxed;
         std::vector<std::pair<std::wstring, fs::path>> want;
-        ImGuiListClipper clip;
-        clip.Begin((int(list.size()) + columns - 1) / columns, cell.y + ImGui::GetStyle().ItemSpacing.y);
-        while (clip.Step())
-            for (int row = clip.DisplayStart; row < clip.DisplayEnd; ++row)
-                for (int col = 0; col < columns && size_t(row * columns + col) < list.size(); ++col) {
-                    const Item& i = *list[size_t(row * columns + col)];
-                    if (col) ImGui::SameLine();
-                    ImGui::PushID(utf8(i.file).c_str());
-                    const ImVec2 at = ImGui::GetCursorScreenPos();
-                    ImGui::SetNextItemAllowOverlap();
-                    if (ImGui::InvisibleButton("open", cell)) opened = i.file;
-                    const bool hover = ImGui::IsItemHovered();
-                    if (hover) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                    drawCell(i, at, w, h, line, hover, want);
-                    const float s = 30 * scale_;
-                    if (markBox(at, s, marked_.contains(i.file), hover)) boxed = i.file;
-                    if (i.indexed) {
-                        ImGui::SetCursorScreenPos({at.x + w - s, at.y});
-                        if (ImGui::InvisibleButton("star", {s, s})) starred = i.file;
-                        const bool on = ImGui::IsItemHovered();
-                        if (on) ImGui::SetTooltip("%s", i.starred ? "Remove star" : "Star: never deleted by the storage limit");
-                        if (i.starred || hover || on)
-                            star(ImGui::GetWindowDrawList(), {at.x + w - s / 2, at.y + s / 2}, 9 * scale_,
-                                 i.starred || on ? kStar : IM_COL32(255, 255, 255, 220), i.starred);
-                    }
-                    // Leave the cursor where the cell alone would have.
-                    ImGui::SetCursorScreenPos(at);
-                    ImGui::Dummy(cell);
-                    ImGui::PopID();
-                }
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        const bool dated = gridSort_ != Largest;  // by size, nearly every clip would get a date of its own
+        std::string day;
+        float y = origin.y;
+        int col = 0;
+        for (const Item* item : list) {
+            const Item& i = *item;
+            if (dated && i.day != day) {
+                if (!day.empty()) y += below + 4 * scale_;
+                day = i.day;
+                col = 0;
+                if (ImGui::IsRectVisible({origin.x, y}, {origin.x + all, y + line})) dl->AddText({origin.x + 2 * scale_, y}, kMauve, dayName(day).c_str());
+                y += line + 6 * scale_;
+            } else if (col == columns) {
+                col = 0;
+                y += below;
+            }
+            const ImVec2 at{origin.x + float(col++) * (w + gap), y};
+            if (!ImGui::IsRectVisible(at, {at.x + cell.x, at.y + cell.y})) continue;
+            ImGui::PushID(utf8(i.file).c_str());
+            ImGui::SetCursorScreenPos(at);
+            ImGui::SetNextItemAllowOverlap();
+            if (ImGui::InvisibleButton("open", cell)) opened = i.file;
+            if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            // Also while the mouse is over an icon, so that they all stay.
+            const bool hover = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+                               ImGui::IsMouseHoveringRect(at, {at.x + cell.x, at.y + cell.y});
+            if (hover && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) ImGui::OpenPopup("menu");
+            drawCell(i, at, w, h, line, hover || ImGui::IsPopupOpen("menu"), want);
+            const float s = 30 * scale_;
+            if (markBox(at, s, marked_.contains(i.file), hover)) boxed = i.file;
+            const auto icon = [&](const char* id, float x, const char* tip, auto&& paint) {
+                ImGui::SetCursorScreenPos({x, at.y});
+                const bool pressed = ImGui::InvisibleButton(id, {s, s});
+                ImGui::SetItemTooltip("%s", tip);
+                const ImVec2 c{x + s / 2, at.y + s / 2};
+                if (hover) dl->AddCircleFilled(c, 13 * scale_, IM_COL32(0, 0, 0, 110));  // or they are lost on a bright picture
+                paint(c, ImGui::IsItemHovered());
+                return pressed;
+            };
+            static constexpr ImU32 kIcon = IM_COL32(255, 255, 255, 220);
+            if (i.indexed && icon("star", at.x + w - s, i.starred ? "Remove star" : "Star: never deleted by the storage limit", [&](ImVec2 c, bool on) {
+                    if (i.starred || hover) star(dl, c, 9 * scale_, i.starred || on ? kStar : kIcon, i.starred);
+                }))
+                starred = i.file;
+            const bool held = beingExported(i.file);
+            if (icon("delete", at.x + w - s * (i.indexed ? 2 : 1), held ? kHeld : "Move to the Recycle Bin", [&](ImVec2 c, bool on) {
+                    if (hover) drawIcon(dl, Icon::Bin, c, 6.5f * scale_, held ? faded(kIcon, 90) : on ? kProblem : kIcon);
+                }) && !held)
+                discard_ = {.clips = {i}, .open = true};
+            drawCardMenu(i);
+            ImGui::PopID();
+        }
+        ImGui::SetCursorScreenPos({origin.x, y});
+        ImGui::Dummy(cell);  // all of it can be scrolled to, also what wasn't drawn
         ImGui::EndChild();
         thumbs_->want(std::move(want));
         if (!starred.empty()) toggleStar(starred);
@@ -1662,6 +1908,25 @@ private:
         else if (!opened.empty() && mark(list, opened, false)) return;
         else if (!opened.empty() && opened == selected_) show(Tab::Editor);
         else if (!opened.empty()) open(opened);
+    }
+
+    // The right-click menu of a card. On a selected one, it is about all that are selected.
+    void drawCardMenu(const Item& i) {
+        if (!ImGui::BeginPopup("menu")) return;
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+        std::vector<std::wstring> files;
+        for (const auto& x : items_)
+            if (x.indexed && (marked_.contains(i.file) ? marked_.contains(x.file) : x.file == i.file)) files.push_back(x.file);
+        const std::wstring game = wide(i.group);
+        if (ImGui::MenuItem("Rename clip\xE2\x80\xA6"))
+            later_ = [this, file = i.file] { askRename(Naming::Clip, {file}, fs::path(file).stem()); };
+        // Other files, like exports, aren't filed under a game.
+        const std::string which = files.size() > 1 ? "Reassign " + std::to_string(files.size()) + " clips" : "Reassign to another game";
+        if (ImGui::MenuItem((which + "\xE2\x80\xA6###reassign").c_str(), nullptr, false, !files.empty()))
+            later_ = [this, files, game] { askRename(Naming::Clips, files, game); };
+        if (ImGui::MenuItem(("Rename or merge " + shortened(game, 40) + "\xE2\x80\xA6###game").c_str(), nullptr, false, i.indexed))
+            later_ = [this, game] { askRename(Naming::Game, {}, game); };
+        ImGui::EndPopup();
     }
 
     void drawCell(const Item& i, ImVec2 at, float w, float h, float line, bool hover,
@@ -1827,12 +2092,7 @@ private:
             gameCombo();
             ImGui::SameLine();
             ImGui::SetNextItemWidth(all - gap - half);
-            static constexpr const char* kSorts[] = {"Newest", "Oldest", "Name", "Largest"};
-            if (ImGui::BeginCombo("##sort", kSorts[sort_])) {
-                for (int i = 0; i < int(std::size(kSorts)); ++i)
-                    if (listRow(kSorts[i], i == sort_)) sort_ = i;
-                ImGui::EndCombo();
-            }
+            sortCombo(sort_, 4);
         } else {
             // In the same place, so that the list doesn't move under the mouse.
             const Marks m = marks();
@@ -1850,13 +2110,7 @@ private:
             if (iconButton("##unmark", Icon::Cross, "Clear the selection (Esc)")) marked_.clear();
         }
 
-        const std::wstring find = lower(wide(search_));
-        std::vector<const Item*> list;
-        for (const auto& i : items_)
-            if (listed(i) && (find.empty() || lower(wide(i.name + "\n" + i.group)).find(find) != std::wstring::npos)) list.push_back(&i);
-        if (sort_ == 1) std::reverse(list.begin(), list.end());
-        if (sort_ == 2) std::stable_sort(list.begin(), list.end(), [](auto* a, auto* b) { return a->name < b->name; });
-        if (sort_ == 3) std::stable_sort(list.begin(), list.end(), [](auto* a, auto* b) { return a->bytes > b->bytes; });
+        const auto list = found(sort_);
         keepMarks(list);
         markKeys(list);
         if (list.empty()) {
@@ -2028,6 +2282,34 @@ private:
     // What plays now, or shows while paused.
     double shownTime() const { return player_->playing() ? player_->position() : player_->shownFrame().first; }
 
+    // The clip's name; a click turns it into a box for a new one. Enter or a click elsewhere saves, Escape doesn't.
+    void drawTitle(float room) {
+        const std::wstring stem = fs::path(selected_).stem();
+        if (titling_) {
+            ImGui::SetNextItemWidth(room);
+            if (std::exchange(titleFocus_, false)) ImGui::SetKeyboardFocusHere();
+            ImGui::InputText("##title", title_, sizeof title_, ImGuiInputTextFlags_AutoSelectAll);
+            if (!ImGui::IsItemDeactivated()) return;
+            titling_ = false;
+            const std::wstring name = trimmed(title_);  // after Escape, what it was before
+            if (!name.empty() && name != stem) later_ = [this, file = selected_, name] { renameClip(file, name); };
+            return;
+        }
+        const std::string text = utf8(stem);
+        const ImVec2 at = ImGui::GetCursorScreenPos(), size{std::clamp(ImGui::CalcTextSize(text.c_str()).x, 1.f, room), ImGui::GetFrameHeight()};
+        if (ImGui::InvisibleButton("title", size)) {
+            titling_ = titleFocus_ = true;
+            setText(title_, stem);
+        }
+        const bool hover = ImGui::IsItemHovered();
+        if (hover) ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput);
+        ImGui::SetItemTooltip("Click to rename");
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float y = at.y + ImGui::GetStyle().FramePadding.y;
+        ImGui::RenderTextEllipsis(dl, {at.x, y}, {at.x + size.x, at.y + size.y}, at.x + size.x, text.c_str(), nullptr, nullptr);
+        if (hover) dl->AddLine({at.x, y + ImGui::GetTextLineHeight()}, {at.x + size.x, y + ImGui::GetTextLineHeight()}, faded(kMauve, 150));
+    }
+
     void drawPreview(bool binShows) {
         if (selected_.empty()) {
             ImGui::TextDisabled("Pick a clip on the left to edit it.");
@@ -2049,11 +2331,7 @@ private:
             ImGui::EndDisabled();
             ImGui::SameLine();
         }
-        const ImVec2 title = ImGui::GetCursorScreenPos();
-        ImGui::PushClipRect(title, {title.x + ImGui::GetContentRegionAvail().x - closeWidth - style.ItemSpacing.x, title.y + ImGui::GetFrameHeight()}, true);
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(utf8(fs::path(selected_).stem()).c_str());
-        ImGui::PopClipRect();
+        drawTitle(std::max(1.f, ImGui::GetContentRegionAvail().x - closeWidth - style.ItemSpacing.x));
         ImGui::SameLine(right - closeWidth);
         if (ImGui::Button("Close")) later_ = [this] { close(); };
         if (!player_) return drawMessage();
@@ -2256,6 +2534,52 @@ private:
         drawExport(unmuted);
     }
 
+    // By hand, which ends a solo with the tracks as they are.
+    void setMuted(size_t track, bool muted) {
+        player_->tracks()[track].muted = muted;
+        solo_ = -1;
+    }
+
+    // Mutes all other tracks, or puts them back as they were.
+    void toggleSolo(size_t track) {
+        auto& tracks = player_->tracks();
+        if (solo_ < 0) {
+            soloWas_.clear();
+            for (const auto& t : tracks) soloWas_.push_back(t.muted);
+        }
+        solo_ = solo_ == int(track) ? -1 : int(track);
+        for (size_t i = 0; i < tracks.size(); ++i) tracks[i].muted = solo_ < 0 ? soloWas_[i] : i != track;
+    }
+
+    // Mute and solo beside a track's name on the timeline, up to `right`.
+    void drawTrackToggles(size_t track, float right, float top, float height) {
+        const float size = std::floor(std::min(20 * scale_, height)), y = std::floor(top + (height - size) / 2);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const auto toggle = [&](const char* id, float x, bool on, const char* tip, auto&& paint) {
+            ImGui::SetCursorScreenPos({x, y});
+            const bool pressed = ImGui::InvisibleButton(id, {size, size});
+            ImGui::SetItemTooltip("%s", tip);
+            const bool hover = ImGui::IsItemHovered();
+            if (on || hover) dl->AddRectFilled({x, y}, {x + size, y + size}, on ? hover ? kBrownHover : kBrown : kPanelHover, 3 * scale_);
+            paint(ImVec2{x + size / 2, y + size / 2}, on ? IM_COL32_WHITE : hover ? kText : kMauve);
+            return pressed;
+        };
+        ImGui::PushID(int(track));
+        const bool muted = player_->tracks()[track].muted, single = player_->tracks().size() < 2;
+        const float solo = right - size, mute = single ? solo : solo - size - std::floor(2 * scale_);
+        if (toggle("mute", mute, muted, muted ? "Unmute, in the preview and the export" : "Mute, in the preview and the export",
+                   [&](ImVec2 c, ImU32 colour) { drawIcon(dl, muted ? Icon::Silent : Icon::Sound, c, size * 0.3f, colour); }))
+            setMuted(track, !muted);
+        if (!single && toggle("solo", solo, solo_ == int(track), solo_ == int(track) ? "End solo" : "Solo: mute all other tracks, in the preview and the export",
+                              [&](ImVec2 c, ImU32 colour) {
+                                  const float font = size * 0.8f;
+                                  const ImVec2 s = ImGui::GetFont()->CalcTextSizeA(font, FLT_MAX, 0, "S");
+                                  dl->AddText(ImGui::GetFont(), font, {c.x - s.x / 2, c.y - s.y / 2}, colour, "S");
+                              }))
+            toggleSolo(track);
+        ImGui::PopID();
+    }
+
     // Returns how many tracks aren't muted.
     int drawTracks() {
         heading("Audio tracks");
@@ -2265,7 +2589,7 @@ private:
             auto& k = player_->tracks()[i];
             ImGui::PushID(int(i));
             bool on = !k.muted;
-            if (checkbox(shortened(wide(k.title), 14).c_str(), &on)) k.muted = !on;
+            if (checkbox(shortened(wide(k.title), 14).c_str(), &on)) setMuted(i, !on);
             ImGui::SetItemTooltip("%s", k.title.c_str());
             unmuted += on;
             ImGui::BeginDisabled(!on);
@@ -2289,7 +2613,9 @@ private:
 
         if (ImGui::RadioButton("Original", preset_ == Preset::Original)) preset_ = Preset::Original;
         ImGui::SetItemTooltip("Lossless: the video is copied as it is.");
-        if (ImGui::RadioButton("Discord", preset_ == Preset::Discord)) preset_ = Preset::Discord;
+        char discord[64];
+        snprintf(discord, sizeof discord, "Discord (%g MB \xC2\xB7 %s)###discord", double(limitBytes_) / 1e6, av1_ ? "AV1" : "H.264");
+        if (ImGui::RadioButton(discord, preset_ == Preset::Discord)) preset_ = Preset::Discord;
         ImGui::SetItemTooltip("Under %g MB, in %s. Both can be changed in Settings.", double(limitBytes_) / 1e6, av1_ ? "AV1" : "H.264");
         if (ImGui::RadioButton("YouTube (1440p)", preset_ == Preset::YouTube)) preset_ = Preset::YouTube;
         ImGui::SetItemTooltip("Scaled up to 1440p if the clip is smaller,\nso YouTube gives it a better codec.");
@@ -2339,7 +2665,7 @@ private:
     }
 
     void drawTimeline() {
-        const float w = ImGui::GetContentRegionAvail().x, names = std::floor(104 * scale_), h = rowsHeight();
+        const float w = ImGui::GetContentRegionAvail().x, names = std::floor(142 * scale_), h = rowsHeight();
         const float grip = std::floor(12 * scale_), edge = grip + 2 * scale_;  // the handles sit outside what is kept
         const ImVec2 at = ImGui::GetCursorScreenPos();
         const double length = std::max(player_->duration(), 0.001);
@@ -2419,8 +2745,9 @@ private:
 
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const float gap = std::floor(3 * scale_), wave = waveHeight();
+        const float toggles = std::floor(46 * scale_);  // room for a track's mute and solo
         const auto name = [&](const char* text, float top, float height, ImU32 colour) {
-            dl->PushClipRect({at.x, top}, {at.x + names - 4 * scale_, top + height}, true);
+            dl->PushClipRect({at.x, top}, {at.x + names - toggles, top + height}, true);
             dl->AddText({at.x, top + (height - ImGui::GetTextLineHeight()) / 2}, colour, text);
             dl->PopClipRect();
         };
@@ -2439,9 +2766,9 @@ private:
 
         // Dimmed: what the export leaves out. Less so: what a lossless one adds in front, back to the keyframe.
         const float xi = x(in_), xo = x(out_), xk = preset_ != Preset::Original ? xi : x(snapToKeyframe(player_->keyframes(), in_));
-        dl->AddRectFilled({x0, film}, {xk, bottom}, faded(kShade, 205));
-        dl->AddRectFilled({xk, film}, {xi, bottom}, faded(kShade, 120));
-        dl->AddRectFilled({xo, film}, {x1, bottom}, faded(kShade, 205));
+        dl->AddRectFilled({x0, film}, {xk, bottom}, faded(kShade, 232));
+        dl->AddRectFilled({xk, film}, {xi, bottom}, faded(kShade, 150));
+        dl->AddRectFilled({xo, film}, {x1, bottom}, faded(kShade, 232));
         dl->PopClipRect();
 
         // One bracket around what is kept: a handle outside each end, joined along the top and bottom of the film.
@@ -2469,8 +2796,10 @@ private:
             drawReadout(text, dragging_ == 2 ? xi - grip / 2 : xo + grip / 2, film - 2 * scale_, x0 - edge, x1 + edge);
         }
         top = waves + gap;
-        for (const auto& t : player_->tracks()) {
+        for (size_t i = 0; i < player_->tracks().size(); ++i) {
+            const auto& t = player_->tracks()[i];
             name(t.title.c_str(), top, wave, t.muted ? faded(kMauve, 110) : kMauve);
+            drawTrackToggles(i, at.x + names - std::floor(2 * scale_), top, wave);
             top += wave + gap;
         }
 
@@ -2775,7 +3104,15 @@ private:
             ImGui::SetItemTooltip("%s", utf8(now.path).c_str());
         } else {
             ImGui::TextUnformatted(recorderStatus().c_str());
-            hint(recorder_ ? "A game is picked up a few seconds after it comes to the front." : "Start Clips and Snips again to record.");
+            if (recorder_) {
+                hint("A game is picked up a few seconds after it comes to the front.");
+            } else {
+                const bool starting = nowSec() < startingUntil_;
+                ImGui::BeginDisabled(starting);
+                if (brownButton(starting ? "Starting\xE2\x80\xA6###start" : "Start recorder###start")) later_ = [this] { startRecorder(); };
+                ImGui::EndDisabled();
+                hint("It runs in the tray, also after this window is closed.");
+            }
         }
 
         label("Buffer memory");
@@ -2835,7 +3172,12 @@ private:
         ImGui::SetNextWindowPos({vp->Pos.x + vp->Size.x / 2, vp->Pos.y + vp->Size.y / 2}, ImGuiCond_Always, {0.5f, 0.5f});
         ImGui::SetNextWindowSize({440 * scale_, 0});
         if (!ImGui::BeginPopupModal("rename", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) return;
-        ImGui::TextWrapped("File clips from %s under this game, now and from now on:", utf8(fs::path(rename_.path).filename()).c_str());
+        const Naming what = rename_.what;
+        const size_t count = rename_.files.size();
+        if (what == Naming::App) ImGui::TextWrapped("File clips from %s under this game, now and from now on:", utf8(fs::path(rename_.path).filename()).c_str());
+        else if (what == Naming::Clip) ImGui::TextUnformatted("New name for this clip:");
+        else if (what == Naming::Clips) ImGui::TextUnformatted(count == 1 ? "File this clip under:" : ("File these " + std::to_string(count) + " clips under:").c_str());
+        else ImGui::TextWrapped("New name for %s, or another game to merge it with:", utf8(rename_.from).c_str());
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         const float arrow = ImGui::GetFrameHeight(), gap = ImGui::GetStyle().ItemSpacing.x;
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - (rename_.games.empty() ? 0 : arrow + gap));
@@ -2849,17 +3191,29 @@ private:
                 ImGui::EndCombo();
             }
         }
-        ImGui::BeginDisabled(!rename_.existing);
-        ImGui::Checkbox(("Also move existing clips from this app (" + std::to_string(rename_.existing) + ")").c_str(), &rename_.move);
-        ImGui::EndDisabled();
-        std::wstring name = wide(rename_.name);
-        while (!name.empty() && name.back() == L' ') name.pop_back();
-        while (!name.empty() && name.front() == L' ') name.erase(0, 1);
+        if (what == Naming::App) {
+            ImGui::BeginDisabled(!rename_.existing);
+            ImGui::Checkbox(("Also move existing clips from this app (" + std::to_string(rename_.existing) + ")").c_str(), &rename_.move);
+            ImGui::EndDisabled();
+        } else if (what == Naming::Game && !rename_.apps.empty()) {
+            const size_t apps = rename_.apps.size();
+            const std::string from = apps == 1 ? shortened(fs::path(rename_.apps[0]).filename(), 30) : std::to_string(apps) + " apps";
+            ImGui::Checkbox(("Also for new clips from " + from + "###follow").c_str(), &rename_.move);
+            std::string all;
+            for (const auto& a : rename_.apps) all += (all.empty() ? "" : "\n") + utf8(a);
+            ImGui::SetItemTooltip("%s", all.c_str());
+        }
+        const std::wstring name = trimmed(rename_.name);
         ImGui::BeginDisabled(name.empty());
         const bool save = brownButton("Save", {100 * scale_, 0});
         ImGui::EndDisabled();
         if ((save || enter) && !name.empty()) {
-            later_ = [this, path = rename_.path, name, move = rename_.move] { rename(path, name, move); };
+            later_ = [this, r = rename_, name] {
+                if (r.what == Naming::App) rename(r.path, name, r.move);
+                else if (r.what == Naming::Clip) renameClip(r.files[0], name);
+                else if (r.what == Naming::Clips) reassign(r.files, name);
+                else renameGame(r.from, name, r.move ? r.apps : std::vector<std::wstring>());
+            };
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
@@ -3019,10 +3373,12 @@ private:
         const float r = 54 * scale_, thick = 13 * scale_;
         const ImVec2 at = ImGui::GetCursorScreenPos(), mid{at.x + r, at.y + r};
         ImDrawList* dl = ImGui::GetWindowDrawList();
-        const double total = double(std::max<int64_t>(storage_.total, 1)), clips = double(storage_.clips.total);
-        // Free space is the part left empty. Even a few clips stay visible on a large drive.
-        const float ofClips = clips > 0 ? std::clamp(float(clips / total), 0.015f, 1.f) : 0;
-        const float used = storage_.total ? std::clamp(float(1 - double(storage_.free) / total), ofClips, 1.f) : 0;
+        // The ring is the storage limit, or the whole drive without one. What is free is the part left empty.
+        const int64_t limit = cfg_.storageLimitBytes();
+        const double total = double(std::max<int64_t>(limit > 0 ? limit : storage_.total, 1)), clips = double(storage_.clips.total);
+        // Even a few clips stay visible on a large drive.
+        const float ofClips = clips > 0 ? std::clamp(float(clips / total), 0.04f, 1.f) : 0;
+        const float used = limit <= 0 && storage_.total ? std::clamp(float(1 - double(storage_.free) / total), ofClips, 1.f) : 0;
         const auto arc = [&](float from, float to, ImU32 colour) {
             if (to <= from) return;
             constexpr float kTurn = 6.2831853f;
@@ -3033,14 +3389,15 @@ private:
         arc(ofClips, used, kTaupe);
         dl->AddCircle(mid, r, kMauve);
         dl->AddCircle(mid, r - thick, kMauve);
-        char free[32];
-        snprintf(free, sizeof free, "%.0f GB", double(storage_.free) / (1024.0 * 1024 * 1024));
+        char middle[32];
+        if (limit > 0) snprintf(middle, sizeof middle, "%.0f%%", clips / total * 100);
+        else snprintf(middle, sizeof middle, "%.0f GB", double(storage_.free) / (1024.0 * 1024 * 1024));
         const float line = ImGui::GetTextLineHeight();
         const auto centred = [&](const char* text, float y, ImU32 colour) {
             dl->AddText({mid.x - ImGui::CalcTextSize(text).x / 2, y}, colour, text);
         };
-        centred(storage_.total ? free : "?", mid.y - line, kText);
-        centred("free", mid.y, kMauve);
+        centred(limit > 0 || storage_.total ? middle : "?", mid.y - line, kText);
+        centred(limit > 0 ? "of limit" : "free", mid.y, kMauve);
         ImGui::Dummy({r * 2, r * 2});
         ImGui::SameLine(0, 16 * scale_);
         ImGui::BeginGroup();
@@ -3056,9 +3413,15 @@ private:
         };
         legend(kText, false, "Clips " + gigabytes(storage_.clips.total));
         ImGui::TextDisabled("%s of it starred", gigabytes(storage_.clips.starred).c_str());
-        const double other = double(storage_.total - storage_.free) - clips;
-        legend(kTaupe, false, "Other files " + gigabytes(int64_t(std::max(other, 0.0))));
-        legend(kWindow, true, "Free " + gigabytes(storage_.free));
+        if (limit > 0) {
+            const int64_t left = limit - storage_.clips.total;
+            legend(kWindow, true, (left < 0 ? "Over the limit by " : "Left until the limit ") + gigabytes(std::abs(left)));
+            ImGui::TextDisabled("%s free on the drive", gigabytes(storage_.free).c_str());
+        } else {
+            const double other = double(storage_.total - storage_.free) - clips;
+            legend(kTaupe, false, "Other files " + gigabytes(int64_t(std::max(other, 0.0))));
+            legend(kWindow, true, "Free " + gigabytes(storage_.free));
+        }
         ImGui::EndGroup();
         ImGui::Spacing();
         label("Storage limit");
@@ -3134,17 +3497,23 @@ private:
     std::vector<std::wstring> mics_;
 
     std::optional<RecorderState> recorder_;  // nothing = not running
+    double startingUntil_ = 0;  // the start button waits this long for it
     std::wstring iconPath_;
     float iconScale_ = 0;
     com_ptr<ID3D11ShaderResourceView> smallIcon_, largeIcon_;
     std::vector<Win> windows_;  // as of the last list that was opened
     struct {
-        std::wstring path;
+        Naming what = Naming::App;
+        std::wstring path;  // of the app
+        std::vector<std::wstring> files, apps;  // the clips; the apps that belong to the game
+        std::wstring from;  // the name so far
         std::vector<std::wstring> games;
         size_t existing = 0;
-        char name[384] = "";
-        bool move = false, open = false;
+        NameText name = "";
+        bool move = false, open = false;  // the first: the checkbox
     } rename_;
+    bool titling_ = false, titleFocus_ = false;  // the clip's name is being typed in the editor's header
+    NameText title_ = "";
 
     int seconds_ = 0;       // the buffer slider while it is held
     bool sliding_ = false;
@@ -3165,8 +3534,9 @@ private:
     std::string group_;  // empty = all
     bool starredOnly_ = false;
     bool binOpen_ = true;    // the editor's list of clips
-    char search_[128] = "";  // this and the order are for the editor's list only
-    int sort_ = 0;
+    char search_[128] = "";  // like the two filters above, for the library and the editor's list
+    int sort_ = Newest, gridSort_ = Newest;  // of the editor's list and of the library
+    bool hideExports_ = false;  // in the library only
     std::set<std::wstring> marked_;  // selected in the lists, for all of them at once; selected_ is another matter
     std::wstring anchor_;            // where a Shift+click starts from
     struct Discard {
@@ -3183,6 +3553,8 @@ private:
     std::unique_ptr<Player> player_;
     std::unique_ptr<Filmstrip> strip_;  // there whenever the player is
     double in_ = 0, out_ = 0;
+    int solo_ = -1;              // the track that is alone; -1 = none
+    std::vector<bool> soloWas_;  // which tracks were muted before that
     float volume_ = 1;  // of the preview, kept from clip to clip
     bool silent_ = false;
     double viewFrom_ = 0, viewLength_ = 1, followed_ = 0, panAt_ = 0;  // the part of the clip on the timeline

@@ -1,6 +1,7 @@
 #include "clip_library.h"
 #include "text.h"
 #include <algorithm>
+#include <set>
 #include <shlobj.h>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -23,9 +24,9 @@ fs::path ClipLibrary::defaultFolderIn(const fs::path& videos) {
     return fs::is_directory(old, ec) ? old : videos / kAppName;
 }
 
-std::wstring ClipLibrary::folderName(const std::wstring& game) {
+std::wstring ClipLibrary::folderName(const std::wstring& game, size_t most) {
     std::wstring s;
-    for (const wchar_t c : game.substr(0, 80))
+    for (const wchar_t c : game.substr(0, most))
         if (c == L':') s += L" -";  // "Hades: II" reads better than "Hades II"
         else if (c >= 32 && !wcschr(L"<>\"/\\|?*", c)) s += c;
     while (!s.empty() && (s.back() == L' ' || s.back() == L'.')) s.pop_back();
@@ -217,6 +218,34 @@ size_t ClipLibrary::countElsewhere(const std::wstring& exe, const std::wstring& 
 }
 
 ClipLibrary::Moved ClipLibrary::moveTo(const std::wstring& exe, const std::wstring& game) {
+    return moveWhere([app = lower(exe)](const Clip& c) { return lower(c.exe) == app; }, game);
+}
+
+ClipLibrary::Moved ClipLibrary::moveFiles(const std::vector<std::wstring>& files, const std::wstring& game) {
+    std::set<std::wstring> names;
+    for (const auto& f : files) names.insert(lower(f));
+    return moveWhere([&](const Clip& c) { return names.contains(lower(c.file)); }, game);
+}
+
+std::wstring ClipLibrary::rename(const std::wstring& file, const std::wstring& name) {
+    if (name.find_first_not_of(L" .<>:\"/\\|?*") == std::wstring::npos) throw std::runtime_error("that name can't be used");
+    const IndexLock lock;
+    refresh();
+    const fs::path from = root_ / file, to = from.parent_path() / (folderName(name, 150) + L".mp4");
+    if (to == from) return file;
+    std::error_code ec;
+    if (lower(to) != lower(from) && fs::exists(to, ec)) throw std::runtime_error("a clip with that name is already there");
+    if (!MoveFileW(from.c_str(), to.c_str())) throw std::runtime_error("the file is in use or can't be changed");
+    const std::wstring now = to.lexically_relative(root_);
+    const auto c = std::find_if(clips_.begin(), clips_.end(), [old = lower(file)](const Clip& x) { return lower(x.file) == old; });
+    if (c != clips_.end()) {
+        c->file = now;
+        save();
+    }
+    return now;
+}
+
+ClipLibrary::Moved ClipLibrary::moveWhere(const std::function<bool(const Clip&)>& which, const std::wstring& game) {
     Moved out;
     const IndexLock lock;
     refresh();
@@ -224,7 +253,7 @@ ClipLibrary::Moved ClipLibrary::moveTo(const std::wstring& exe, const std::wstri
     fs::create_directories(root_ / name);
     MoveFileW((root_ / name).c_str(), (root_ / name).c_str());  // a folder that was there takes on the new capitals
     for (auto& c : clips_) {
-        if (lower(c.exe) != lower(exe) || c.game == game) continue;
+        if (c.game == game || !which(c)) continue;
         const fs::path from = root_ / c.file;
         std::error_code ec;
         if (!fs::exists(from, ec)) continue;
@@ -237,7 +266,8 @@ ClipLibrary::Moved ClipLibrary::moveTo(const std::wstring& exe, const std::wstri
             ++out.failed;
             continue;
         }
-        c.file = to.lexically_relative(root_);
+        const std::wstring old = std::exchange(c.file, to.lexically_relative(root_).native());
+        out.files.emplace_back(old, c.file);
         c.game = game;
         ++out.moved;
         if (from.parent_path() != root_) RemoveDirectoryW(from.parent_path().c_str());  // only works once empty

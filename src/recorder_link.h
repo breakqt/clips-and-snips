@@ -46,6 +46,10 @@ private:
 std::optional<RecorderState> readRecorder(const wchar_t* name = kRecorderStateName);
 RecorderLevels readLevels(const wchar_t* name = kRecorderStateName);
 
+// Held by the recorder while it runs, of any version. The old name, so that this and a copy
+// from before the rename never record at once.
+inline constexpr wchar_t kRecorderMutex[] = L"Local\\ClipperTrayRunning";
+
 // The recorder's hidden window. The class name predates the app's name.
 inline constexpr wchar_t kRecorderClass[] = L"ClipperTray";
 inline constexpr UINT WM_CAPTURE = WM_APP + 7;  // lParam: the window to record, 0 = automatic

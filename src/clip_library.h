@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <utility>
@@ -23,8 +24,8 @@ public:
     static std::filesystem::path defaultFolder();  // in the user's Videos folder
     // Clips and Snips, or Clipper (the app's old name) where that already exists.
     static std::filesystem::path defaultFolderIn(const std::filesystem::path& videos);
-    // A game's name as a folder name.
-    static std::wstring folderName(const std::wstring& game);
+    // A game's name as a folder name, cut to `most` characters.
+    static std::wstring folderName(const std::wstring& game, size_t most = 80);
     // Unused file name in the game's folder, which is created if needed.
     static std::filesystem::path newClipPath(const std::filesystem::path& root, const std::wstring& game);
 
@@ -61,10 +62,17 @@ public:
     size_t countElsewhere(const std::wstring& exe, const std::wstring& game) const;
     struct Moved {
         size_t moved = 0, failed = 0;
+        std::vector<std::pair<std::wstring, std::wstring>> files;  // from and to, of those that moved
     };
     Moved moveTo(const std::wstring& exe, const std::wstring& game);
+    // The same for these clips, whichever app they are from. Files that aren't in the index stay.
+    Moved moveFiles(const std::vector<std::wstring>& files, const std::wstring& game);
+    // Renames one file, in the index or not, and keeps its star. Returns its new path, relative like `file`.
+    // Characters a file name can't have are left out. Throws if the name is taken or the file is in use.
+    std::wstring rename(const std::wstring& file, const std::wstring& name);
 
 private:
+    Moved moveWhere(const std::function<bool(const Clip&)>& which, const std::wstring& game);
     bool ours(const Clip& c) const;
     void save() const;
 

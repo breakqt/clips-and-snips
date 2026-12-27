@@ -855,8 +855,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     if (__argc > 1 && std::wstring_view(__wargv[1]) == L"--browse")
         return runBrowser(inst, show, __argc > 2 ? __wargv[2] : L"");
-    // The old name, so this and a copy from before the rename never record at once.
-    const winrt::handle once(CreateMutexW(nullptr, TRUE, L"Local\\ClipperTrayRunning"));
+    const winrt::handle once(CreateMutexW(nullptr, TRUE, kRecorderMutex));
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
         MessageBoxW(nullptr, L"Clips and Snips is already running. Look for its dot in the tray, next to the clock.", kAppName, MB_ICONINFORMATION);
         return 0;
