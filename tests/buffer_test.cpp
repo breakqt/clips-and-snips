@@ -48,6 +48,16 @@ static void sizeCap() {
     const auto big = ringSizeFor(500'000'000, 600);
     CHECK(big.keep == 46 && big.bytes <= kMaxRingBytes);
     CHECK(big.bytes + 87'500'000 > kMaxRingBytes);  // no shorter than it has to be
+    // No more than a quarter of the PC's RAM, and never over the fixed limit.
+    static_assert(ringLimit(uint64_t(8) << 30) == size_t(2) << 30);
+    static_assert(ringLimit(uint64_t(16) << 30) == kMaxRingBytes && ringLimit(uint64_t(64) << 30) == kMaxRingBytes);
+    CHECK(ringLimit() > 0 && ringLimit() <= kMaxRingBytes);
+    // Ten minutes at the automatic bitrates: 1080p60 H.264 fits in 4 GB, 1440p60 H.264 doesn't.
+    CHECK(ringSizeFor(30'000'000, 600).keep == 600);
+    const auto wide = ringSizeFor(46'188'021, 600);
+    CHECK(wide.keep == 528 && wide.bytes <= kMaxRingBytes);
+    const auto small = ringSizeFor(30'000'000, 600, ringLimit(uint64_t(8) << 30));
+    CHECK(small.keep == 406 && small.bytes <= size_t(2) << 30);
     bool threw = false;
     try {
         ringSizeFor(10'000'000'000, 60);

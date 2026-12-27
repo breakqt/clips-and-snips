@@ -10,15 +10,18 @@ struct PacketView {
     bool key = false;
 };
 
-// The most video memory a buffer may lock in RAM.
+// The most video memory a buffer may lock in RAM, however much the PC has.
 constexpr size_t kMaxRingBytes = size_t(4) << 30;
+// The same for a PC with this much RAM: at most a quarter of it, as locked memory is lost to the game.
+constexpr size_t ringLimit(uint64_t ram) { return ram / 4 < kMaxRingBytes ? size_t(ram / 4) : kMaxRingBytes; }
+size_t ringLimit();  // for this PC
 
 struct RingSize {
     size_t bytes;
-    int keep;  // seconds; less than asked for if the full length would pass kMaxRingBytes
+    int keep;  // seconds; less than asked for if the full length would pass the limit
 };
 // Memory for `keep` seconds of video at `bitRate`. Throws if not even 5 s fit.
-RingSize ringSizeFor(int64_t bitRate, int keep);
+RingSize ringSizeFor(int64_t bitRate, int keep, size_t limit = kMaxRingBytes);
 
 // The last `window` ticks of encoded video in one fixed block of memory.
 // Always starts on a keyframe: packets leave a whole keyframe group at a time,

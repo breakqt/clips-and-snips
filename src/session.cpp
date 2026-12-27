@@ -87,10 +87,11 @@ SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, cons
     std::optional<ClipSaver> saver;
     int kept = 0;
     if (replay) {
-        const auto [bytes, keep] = ringSizeFor(enc->codec()->bit_rate, opt.keep);
+        const size_t limit = ringLimit();
+        const auto [bytes, keep] = ringSizeFor(enc->codec()->bit_rate, opt.keep, limit);
         if (keep < opt.keep)
             log("WARNING: buffer shortened from " + std::to_string(opt.keep) + " s to " + std::to_string(keep) +
-                " s to stay under " + std::to_string(kMaxRingBytes >> 20) + " MB of locked RAM at " +
+                " s to stay under " + std::to_string(limit >> 20) + " MB of locked RAM at " +
                 std::to_string(enc->codec()->bit_rate / 1000000) + " Mbps. Lower the bitrate for longer clips.");
         kept = keep;
         ring.emplace(bytes, int64_t(keep + 2) * cfg.fps);

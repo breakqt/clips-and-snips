@@ -8,6 +8,7 @@
 #include "player.h"
 #include "recorder_link.h"
 #include "recycle.h"
+#include "ring_buffer.h"
 #include "sized_export.h"
 #include "startup.h"
 #include "text.h"
@@ -3253,6 +3254,24 @@ private:
         ImGui::EndPopup();
     }
 
+    void drawBufferNotes() const {
+        const size_t limit = ringLimit();
+        const double gb = double(limit) / (1 << 30);
+        char text[128];
+        const RecorderState now = recorder_.value_or(RecorderState());
+        // Full means that one more second wouldn't fit. A buffer that is merely shorter than
+        // the slider is about to be replaced by a longer one.
+        const bool full = now.bufferKeep > 0 && size_t(now.bufferSize + now.bufferSize / (now.bufferKeep + 3)) > limit;
+        if (full && now.bufferKeep < seconds_) {
+            snprintf(text, sizeof text, "Only %d s fit in %.1f GB at this bitrate. Lower it for longer clips.", now.bufferKeep, gb);
+            warning(text);
+        }
+        if (seconds_ > 300) {
+            snprintf(text, sizeof text, "Reserves up to %.1f GB of RAM while a game is recorded.", gb);
+            hint(text);
+        }
+    }
+
     void drawRecordingCard(float width) {
         card("Recording", width);
         label("Capture mode");
@@ -3264,6 +3283,7 @@ private:
         sliding_ = ImGui::IsItemActive();
         // Only once it is let go: each change starts the buffer over.
         if (ImGui::IsItemDeactivatedAfterEdit() && seconds_ != cfg_.bufferSeconds) change([&](Config& c) { c.bufferSeconds = seconds_; });
+        drawBufferNotes();
         label("Frame rate");
         if (const auto v = number("##fps", cfg_.fps, {30, 60, 120}, "%g fps")) change([&](Config& c) { c.fps = int(std::clamp(*v, 0.0, 1e6)); });
         label("Bitrate");
