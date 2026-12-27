@@ -47,6 +47,8 @@ static constexpr ImU32 kWindow = IM_COL32(0x25, 0x21, 0x2c, 255), kPanel = IM_CO
                        kBrownHover = IM_COL32(0x77, 0x5f, 0x50, 255), kBrownActive = IM_COL32(0x6a, 0x54, 0x47, 255);
 static constexpr ImU32 kProblem = IM_COL32(240, 138, 138, 255), kStar = IM_COL32(255, 200, 60, 255),
                        kStarBadge = IM_COL32(0xd2, 0xb0, 0x6a, 255);
+// Over what the trim leaves out. Darker than the timeline's rows, so that it also shows where they are empty.
+static constexpr ImU32 kShade = IM_COL32(0x14, 0x11, 0x19, 255);
 
 static ImU32 faded(ImU32 colour, int alpha) {
     return (colour & ~IM_COL32_A_MASK) | (ImU32(alpha) << IM_COL32_A_SHIFT);
@@ -1130,6 +1132,11 @@ private:
         if (was) player_->play(out_);
     }
 
+    // Only the trim plays, so not if the playhead was let go outside it.
+    void resumeAfterDrag() {
+        if (resume_ && draggedTo_ >= in_ && draggedTo_ < out_ - 0.001) player_->play(out_);
+    }
+
     void step(double t) {
         player_->pause();
         player_->seek(t);
@@ -2001,7 +2008,7 @@ private:
 
         // Everything below the picture has a fixed height; the picture gets the rest.
         const bool sound = !player_->tracks().empty();
-        const float below = ImGui::GetFrameHeightWithSpacing() * 2 + (sound ? kMeter * scale_ + style.ItemSpacing.y : 0);
+        const float below = ImGui::GetFrameHeightWithSpacing() * 2 + kScrubBar * scale_ + style.ItemSpacing.y;
         const ImVec2 room{ImGui::GetContentRegionAvail().x, std::max(40 * scale_, ImGui::GetContentRegionAvail().y - below)};
         const ImVec2 at = ImGui::GetCursorScreenPos();
         if (ImGui::InvisibleButton("picture", room)) playPause();
@@ -2015,7 +2022,7 @@ private:
         }
         if (const std::string e = player_->error(); !e.empty())
             dl->AddText({at.x + 12 * scale_, at.y + 12 * scale_}, kProblem, ("Preview problem: " + e).c_str());
-        if (sound) drawMeter(-1);
+        drawScrubBar();
 
         if (iconButton("##first", Icon::First, "To the start of the trim (Home)")) jump(in_);
         ImGui::SameLine();
@@ -2058,12 +2065,48 @@ private:
         drawExportStatus();
     }
 
-    // A slim meter of what plays, in the theme's colours; faint while nothing does. Track -1 = all of them.
-    static constexpr float kMeter = 4;
-    void drawMeter(int track) {
-        const ImVec2 a = ImGui::GetCursorScreenPos(), size{ImGui::GetContentRegionAvail().x, kMeter * scale_};
+    // The whole clip, however far the timeline is zoomed in. Click or drag to go there.
+    static constexpr float kScrubBar = 14;  // the height that takes the mouse; the bar itself is slimmer
+    void drawScrubBar() {
+        const ImVec2 at = ImGui::GetCursorScreenPos(), size{ImGui::GetContentRegionAvail().x, kScrubBar * scale_};
+        const float knob = 5 * scale_, x0 = at.x + knob, span = std::max(1.f, size.x - knob * 2);
+        const double length = std::max(player_->duration(), 0.001);
+        ImGui::InvisibleButton("scrub", size);
+        const bool active = ImGui::IsItemActive(), lit = active || ImGui::IsItemHovered();
+        const double under = std::clamp(double(ImGui::GetIO().MousePos.x - x0) / span, 0.0, 1.0) * length;
+        if (ImGui::IsItemActivated()) {
+            resume_ = player_->playing();
+            player_->pause();
+            draggedTo_ = -1;
+        }
+        if (active && under != draggedTo_) player_->seek(draggedTo_ = under);
+        if (ImGui::IsItemDeactivated()) resumeAfterDrag();
+        if (lit) ImGui::SetTooltip("%s", timestamp(under).c_str());
+
+        const auto x = [&](double t) { return x0 + float(std::clamp(t / length, 0.0, 1.0) * span); };
+        const float middle = at.y + size.y / 2, half = (lit ? 3 : 2) * scale_, top = middle - half, bottom = middle + half;
+        const float px = x(player_->position()), xi = x(in_), xo = x(out_), x1 = x0 + span;
         ImDrawList* dl = ImGui::GetWindowDrawList();
-        const bool heard = player_->playing() && !silent_ && volume_ > 0 && (track < 0 || !player_->tracks()[size_t(track)].muted);
+        dl->AddRectFilled({x0, top}, {x1, bottom}, kWindow, half);
+        dl->AddRectFilled({x0, top}, {px, bottom}, kTaupe, half);
+        // What the trim leaves out is dimmed, with a tick at each end that moved.
+        const float tick = 5 * scale_;
+        if (in_ > 0) {
+            dl->AddRectFilled({x0, top}, {xi, bottom}, faded(kShade, 160), half, ImDrawFlags_RoundLeft);
+            dl->AddRectFilled({xi - 1 * scale_, middle - tick}, {xi + 1 * scale_, middle + tick}, kMauve);
+        }
+        if (out_ < player_->duration()) {
+            dl->AddRectFilled({xo, top}, {x1, bottom}, faded(kShade, 160), half, ImDrawFlags_RoundRight);
+            dl->AddRectFilled({xo - 1 * scale_, middle - tick}, {xo + 1 * scale_, middle + tick}, kMauve);
+        }
+        dl->AddCircleFilled({px, middle}, knob, kText);
+    }
+
+    // A slim meter of what plays on a track, in the theme's colours; faint while nothing does.
+    void drawMeter(size_t track) {
+        const ImVec2 a = ImGui::GetCursorScreenPos(), size{ImGui::GetContentRegionAvail().x, 4 * scale_};
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const bool heard = player_->playing() && !silent_ && volume_ > 0 && !player_->tracks()[track].muted;
         dl->AddRectFilled(a, {a.x + size.x, a.y + size.y}, faded(kWindow, heard ? 255 : 110), size.y / 2);
         if (heard) {
             const float level = player_->level(track, shownTime());
@@ -2171,7 +2214,7 @@ private:
             if (percent != before) k.volume = float(percent) / 100;
             ImGui::EndDisabled();
             ImGui::SetItemTooltip("For the preview and the export. At 100%% the sound isn't touched.");
-            drawMeter(int(i));
+            drawMeter(i);
             ImGui::PopID();
         }
         return unmuted;
@@ -2300,7 +2343,7 @@ private:
                 player_->seek(dragging_ == 2 ? in_ : lastKept());
             }
         } else if (dragging_) {
-            if (resume_ && draggedTo_ >= in_ && draggedTo_ < out_ - 0.001) player_->play(out_);
+            resumeAfterDrag();
             dragging_ = 0;
         }
         if (dragging_) playhead = player_->position();
@@ -2333,8 +2376,6 @@ private:
 
         // Dimmed: what the export leaves out. Less so: what a lossless one adds in front, back to the keyframe.
         const float xi = x(in_), xo = x(out_), xk = preset_ != Preset::Original ? xi : x(snapToKeyframe(player_->keyframes(), in_));
-        // Darker than the rows, so that it also shows where they are empty.
-        static constexpr ImU32 kShade = IM_COL32(0x14, 0x11, 0x19, 255);
         dl->AddRectFilled({x0, film}, {xk, bottom}, faded(kShade, 205));
         dl->AddRectFilled({xk, film}, {xi, bottom}, faded(kShade, 120));
         dl->AddRectFilled({xo, film}, {x1, bottom}, faded(kShade, 205));

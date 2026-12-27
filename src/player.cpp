@@ -437,24 +437,16 @@ struct Output {
 };
 }  // namespace
 
-float Player::level(int track, double t) const {
+float Player::level(size_t track, double t) const {
+    const Track& k = tracks_[track];
     constexpr double kFall = 40;
     const int64_t at = std::llround(t * kRate), window = int64_t(-kQuiet / kFall * kRate), block = kRate / 100;
     float level = kQuiet;
     for (int64_t from = std::max<int64_t>(0, at - window); from < at; from += block) {
         const int64_t to = std::min(from + block, at);
         float peak = 0;
-        for (int64_t i = from; i < to; ++i) {
-            for (int c = 0; c < 2; ++c) {
-                float sum = 0;
-                for (size_t n = 0; n < tracks_.size(); ++n) {
-                    const Track& k = tracks_[n];
-                    if ((track < 0 ? !k.muted : int(n) == track) && i < k.ready)
-                        sum += float(k.pcm[size_t(i) * 2 + c]) / 32768.f * k.volume;
-                }
-                peak = std::max(peak, std::abs(track < 0 ? soften(sum) : sum));
-            }
-        }
+        for (int64_t i = from; i < std::min<int64_t>(to, k.ready); ++i)
+            for (int c = 0; c < 2; ++c) peak = std::max(peak, std::abs(float(k.pcm[size_t(i) * 2 + c]) / 32768.f * k.volume));
         if (peak > 0) level = std::max(level, 20 * std::log10(peak) - float(double(at - to) / kRate * kFall));
     }
     return std::min(level, 0.f);

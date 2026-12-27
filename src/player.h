@@ -35,9 +35,9 @@ public:
     // Playback only, 0 to 1. The meters and exports ignore it.
     void setVolume(float v) { gain_ = v * v; }  // squared: closer to how loudness is heard
 
-    // Peak at t in dBFS, falling 40 dB a second after a loud moment. -1: what is heard, all unmuted tracks together.
+    // Peak at t in dBFS, falling 40 dB a second after a loud moment.
     static constexpr float kQuiet = -60;
-    float level(int track, double t) const;
+    float level(size_t track, double t) const;
 
     // Brings each track's peaks up to what is decoded: the loudest sample, 255 = full scale,
     // of every 1/kPeakRate s, without the track's volume.

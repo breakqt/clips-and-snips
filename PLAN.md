@@ -161,6 +161,7 @@ Agreed 2026-12-26, from your mockup. `config.json` stays as the storage; the win
   *Polish 2026-12-26:* double-clicking a volume, the zoom or the inside of the bracket resets it. Copy file and Open folder moved from under the preview to under the Export button. Shift-dragging a handle shows its time above it, and the zoom reads "Fit" or "2.4x". Release builds and all 7 headless tests pass; the controls themselves aren't tested.
   *Trim range removed 2026-12-26:* the right panel is only audio tracks and export; trimming is by the bracket alone. The export forecast shows the kept length once the clip is trimmed. Release builds and all 7 headless tests pass; the look isn't tested.
   *Export presets 2026-12-26:* Original (lossless), Discord (size limit and codec from Settings) and YouTube, which encodes on the GPU (AV1 if it can, else H.264) at 24 Mbps or more, scaled up to 1440 lines if the clip has fewer, and at 60 fps at most. Its sound stays at 192 kbps: FFmpeg's AAC encoder hung at 384 in the export test. Not tried on a real upload yet.
+  *Scrub bar 2026-12-27:* a bar with the whole clip replaces the level meter under the preview. Clicking or dragging it seeks, however far the timeline is zoomed in, and what the trim leaves out is dimmed. The meters of the single tracks stay. Release builds and all 7 headless tests pass; the look and the dragging aren't tested.
 
 Where it differs from the mockup:
 - *Audio:* a System / Game only / Off picker plus the microphone, not three tracks. Recording both would double the game's sound.
