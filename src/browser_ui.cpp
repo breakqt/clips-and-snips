@@ -2081,7 +2081,6 @@ private:
         }
         if (active && under != draggedTo_) player_->seek(draggedTo_ = under);
         if (ImGui::IsItemDeactivated()) resumeAfterDrag();
-        if (lit) ImGui::SetTooltip("%s", timestamp(under).c_str());
 
         const auto x = [&](double t) { return x0 + float(std::clamp(t / length, 0.0, 1.0) * span); };
         const float middle = at.y + size.y / 2, half = (lit ? 3 : 2) * scale_, top = middle - half, bottom = middle + half;
@@ -2100,6 +2099,18 @@ private:
             dl->AddRectFilled({xo - 1 * scale_, middle - tick}, {xo + 1 * scale_, middle + tick}, kMauve);
         }
         dl->AddCircleFilled({px, middle}, knob, kText);
+        if (lit) drawReadout(clock(under, true), x(under), at.y - 2 * scale_, at.x, at.x + size.x);
+    }
+
+    // A small time label above `low`, centred on `middle` but kept between the edges.
+    void drawReadout(const std::string& text, float middle, float low, float from, float to) const {
+        const float size = ImGui::GetFontSize() * 0.78f, pad = 5 * scale_;
+        const ImVec2 t = ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0, text.c_str());
+        const float width = t.x + pad * 2, high = low - t.y - 2 * scale_;
+        const float left = std::floor(std::max(from, std::min(middle - width / 2, to - width)));
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled({left, high}, {left + width, low}, kWindow, 4 * scale_);
+        dl->AddText(ImGui::GetFont(), size, {left + pad, high + 1 * scale_}, kText, text.c_str());
     }
 
     // A slim meter of what plays on a track, in the theme's colours; faint while nothing does.
@@ -2403,13 +2414,7 @@ private:
         dl->PopClipRect();
         if (fine) {
             const std::string text = timestamp(dragging_ == 2 ? in_ : out_) + " \xC2\xB7 fine";
-            const float size = ImGui::GetFontSize() * 0.78f, pad = 5 * scale_;
-            const ImVec2 t = ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0, text.c_str());
-            const float width = t.x + pad * 2, low = film - 2 * scale_, high = low - t.y - 2 * scale_;
-            const float middle = dragging_ == 2 ? xi - grip / 2 : xo + grip / 2;
-            const float left = std::floor(std::max(x0 - edge, std::min(middle - width / 2, x1 + edge - width)));
-            dl->AddRectFilled({left, high}, {left + width, low}, kWindow, 4 * scale_);
-            dl->AddText(ImGui::GetFont(), size, {left + pad, high + 1 * scale_}, kText, text.c_str());
+            drawReadout(text, dragging_ == 2 ? xi - grip / 2 : xo + grip / 2, film - 2 * scale_, x0 - edge, x1 + edge);
         }
         top = waves + gap;
         for (const auto& t : player_->tracks()) {
