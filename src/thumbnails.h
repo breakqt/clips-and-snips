@@ -12,18 +12,21 @@
 struct Thumbnail {
     com_ptr<ID3D11ShaderResourceView> image;  // null = couldn't be read
     double seconds = 0;
+    uint64_t used = 0;  // the frame it was last asked for in
 };
 
 // Makes thumbnails on its own thread, in memory only.
 class Thumbnails {
 public:
     static constexpr int kWidth = 384, kHeight = 216;
+    static constexpr size_t kMost = 300;  // about 100 MB
 
     Thumbnails(ID3D11Device* dev, std::function<void()> wake);
     ~Thumbnails();
 
-    const Thumbnail* find(const std::wstring& key);  // null = not made yet
-    // Replaces the list of what to make next: whatever is on screen now.
+    const Thumbnail* find(const std::wstring& key);  // null = not made yet; valid until the frame after
+    // Once a frame, after every find(): replaces the list of what to make next, whatever is on screen now,
+    // and drops the thumbnails that went unused the longest.
     void want(std::vector<std::pair<std::wstring, std::filesystem::path>> list);
     // While paused no file is open, so one can be deleted. Waits for the one that is being read.
     void pause(bool on);
@@ -38,6 +41,7 @@ private:
     std::condition_variable cv_;
     std::vector<std::pair<std::wstring, std::filesystem::path>> wanted_;
     std::map<std::wstring, Thumbnail> done_;
+    uint64_t frame_ = 1;
     std::atomic<bool> quit_{false}, paused_{false};
     bool reading_ = false;
     std::thread thread_;

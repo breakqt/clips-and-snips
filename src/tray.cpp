@@ -577,11 +577,14 @@ private:
     std::optional<std::wstring> gameFor(const std::wstring& path) {
         if (const auto known = resolved_.find(path); known != resolved_.end()) return known->second;
         auto g = detector_.resolve(path, cfg_);
-        // Perhaps installed since the last look.
-        if (!g && nowSec() - scanned_ > 60) {
-            detector_.scan();
-            scanned_ = nowSec();
-            g = detector_.resolve(path, cfg_);
+        // Perhaps installed since the last look. That reads every store's records, so seldom for the same program.
+        if (!g && nowSec() - scanned_ > 60 && GameDetector::canBeGame(path, cfg_)) {
+            const auto [tried, first] = tried_.try_emplace(path, nowSec());
+            if (first || nowSec() - tried->second > 600) {
+                detector_.scan();
+                scanned_ = tried->second = nowSec();
+                g = detector_.resolve(path, cfg_);
+            }
         }
         if (g) resolved_[path] = g;
         else if (path != lastUnknown_) log("not a known game: " + utf8(lastUnknown_ = path));
@@ -835,6 +838,7 @@ private:
     GameDetector detector_;
     double scanned_ = 0;
     std::map<std::wstring, std::optional<std::wstring>> resolved_;
+    std::map<std::wstring, double> tried_;  // when the stores were last read again for a program
     std::wstring lastUnknown_;
     HWND front_ = nullptr;
     SIZE frontSize_{};

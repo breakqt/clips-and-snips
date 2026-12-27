@@ -24,7 +24,9 @@ Player::Player(ID3D11Device* dev, const std::filesystem::path& file, std::functi
     for (const auto& a : info_.audio()) {
         Track& t = tracks_.emplace_back();
         t.title = a.title;
-        t.pcm.resize(size_t(std::clamp(info_.duration(), 0.0, 3600.0) * kRate) * 2);
+        t.length = int64_t(std::clamp(info_.duration(), 0.0, 3600.0) * kRate);
+        t.pcm.reset(static_cast<int16_t*>(calloc(size_t(t.length) + 1, 2 * sizeof(int16_t))));
+        if (!t.pcm) throw std::bad_alloc();
     }
     try {
         videoThread_ = std::thread([this] { guard(&Player::videoLoop); });
@@ -163,6 +165,11 @@ bool Player::update() {
         changed = true;
     }
     return changed;
+}
+
+double Player::untilNext() {
+    const std::lock_guard lock(m_);
+    return !playing_ || seekWanted_ || queue_.empty() ? 1e9 : std::max(0.0, queue_.front()->from - now());
 }
 
 // ---- video
@@ -387,7 +394,7 @@ void Player::loadAudio() {
             buf.resize(size_t(std::max(room, 0)) * 2);
             uint8_t* o[] = {reinterpret_cast<uint8_t*>(buf.data())};
             const int n = ffcheck(swr_convert(d.swr, o, room, const_cast<const uint8_t**>(f->extended_data), f->nb_samples), "convert audio");
-            const int64_t total = int64_t(t.pcm.size() / 2);
+            const int64_t total = t.length;
             const int64_t from = std::clamp<int64_t>(d.at, 0, total), to = std::clamp<int64_t>(d.at + n, from, total);
             if (to > from) {
                 memcpy(&t.pcm[size_t(from) * 2], &buf[size_t(from - d.at) * 2], size_t(to - from) * 4);

@@ -23,13 +23,24 @@ Thumbnails::~Thumbnails() {
 const Thumbnail* Thumbnails::find(const std::wstring& key) {
     const std::lock_guard lock(m_);
     const auto t = done_.find(key);
-    return t == done_.end() ? nullptr : &t->second;  // never removed, so it stays valid
+    if (t == done_.end()) return nullptr;
+    t->second.used = frame_;  // so want() keeps it while this frame is drawn
+    return &t->second;
 }
 
 void Thumbnails::want(std::vector<std::pair<std::wstring, std::filesystem::path>> list) {
     const std::lock_guard lock(m_);
     wanted_ = std::move(list);
     if (!wanted_.empty()) cv_.notify_all();
+    if (done_.size() > kMost) {
+        std::vector<std::map<std::wstring, Thumbnail>::iterator> old;
+        for (auto t = done_.begin(); t != done_.end(); ++t)
+            if (t->second.used != frame_) old.push_back(t);
+        std::sort(old.begin(), old.end(), [](const auto& a, const auto& b) { return a->second.used < b->second.used; });
+        old.resize(std::min(old.size(), done_.size() - kMost));
+        for (const auto& t : old) done_.erase(t);
+    }
+    ++frame_;
 }
 
 void Thumbnails::pause(bool on) {
@@ -60,6 +71,7 @@ void Thumbnails::loop() {
         {
             const std::lock_guard lock(m_);
             reading_ = false;
+            t.used = frame_;
             if (t.image || !paused_) done_[job.first] = t;  // else it may only have been cut short: again later
         }
         cv_.notify_all();

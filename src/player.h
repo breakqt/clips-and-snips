@@ -2,8 +2,10 @@
 #include "media_file.h"
 #include <atomic>
 #include <condition_variable>
+#include <cstdlib>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <thread>
 
@@ -13,7 +15,12 @@ class Player {
 public:
     struct Track {
         std::string title;
-        std::vector<int16_t> pcm;       // the whole clip, 48 kHz stereo, silence until decoded
+        // The whole clip, 48 kHz stereo, silence until decoded. From calloc: it takes up memory only as it is filled.
+        struct Free {
+            void operator()(int16_t* p) const { free(p); }
+        };
+        std::unique_ptr<int16_t[], Free> pcm;
+        int64_t length = 0;             // samples in it
         std::atomic<int64_t> ready{0};  // samples decoded so far
         std::atomic<bool> muted{false};
         std::atomic<float> volume{1};   // 1 = as recorded; exports follow it too
@@ -53,6 +60,7 @@ public:
 
     // Moves on to the picture that is due. True if it changed.
     bool update();
+    double untilNext();  // seconds until update() has the next picture; a large number if that isn't known
     ID3D11Texture2D* picture() const { return shown_ ? shown_->tex.get() : nullptr; }  // NV12
     SIZE size() const { return size_; }
     std::string error();

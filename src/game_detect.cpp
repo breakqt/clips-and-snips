@@ -107,10 +107,13 @@ static std::vector<std::wstring> regKeys(HKEY root, const std::wstring& key) {
     return out;
 }
 
-// Every value of `key` in one of Steam's text files.
-static std::vector<std::wstring> vdfValues(const std::string& text, const char* key) {
+// Finds `key` and its value in one of Steam's text files.
+static std::regex vdfKey(const char* key) {
+    return std::regex("\"" + std::string(key) + "\"[ \\t]+\"((?:[^\"\\\\\\r\\n]|\\\\.)*)\"", std::regex::icase);
+}
+
+static std::vector<std::wstring> vdfValues(const std::string& text, const std::regex& re) {
     std::vector<std::wstring> out;
-    const std::regex re("\"" + std::string(key) + "\"[ \\t]+\"((?:[^\"\\\\\\r\\n]|\\\\.)*)\"", std::regex::icase);
     for (std::sregex_iterator i(text.begin(), text.end(), re), end; i != end; ++i) {
         const std::string raw = (*i)[1];
         std::string s;
@@ -162,13 +165,14 @@ void GameDetector::scanSteam(const fs::path& steam) {
     std::error_code ec;
     if (const fs::path list = steam / L"steamapps" / L"libraryfolders.vdf"; fs::exists(list, ec)) {
         try {
-            for (const auto& p : vdfValues(readFile(list), "path")) libraries.emplace_back(p);
+            for (const auto& p : vdfValues(readFile(list), vdfKey("path"))) libraries.emplace_back(p);
         } catch (const std::exception&) {
         }
     }
+    static const std::regex nameKey = vdfKey("name"), dirKey = vdfKey("installdir");  // slow to build, and there is a file per game
     for (const auto& lib : libraries)
         eachFile(lib / L"steamapps", L"appmanifest_", L".acf", [&](const std::string& text) {
-            const auto name = vdfValues(text, "name"), dir = vdfValues(text, "installdir");
+            const auto name = vdfValues(text, nameKey), dir = vdfValues(text, dirKey);
             if (!name.empty() && !dir.empty()) addInstall(lib / L"steamapps" / L"common" / dir[0], name[0]);
         });
 }
@@ -226,14 +230,19 @@ void GameDetector::scan() {
     scanWindows();
 }
 
-std::optional<std::wstring> GameDetector::resolve(const std::wstring& exePath, const Config& rules) const {
-    if (const AppRule* r = rules.rule(exePath)) return r->ignore ? std::nullopt : std::optional(r->name);
-
+bool GameDetector::canBeGame(const std::wstring& exePath, const Config& rules) {
+    if (const AppRule* r = rules.rule(exePath)) return !r->ignore;
     static const std::wstring windows = knownFolder(FOLDERID_Windows) + L'\\';
     const std::wstring path = norm(exePath);
-    const std::wstring file = path.substr(path.find_last_of(L'\\') + 1);
-    if (path.starts_with(windows) || kNotGames.contains(file)) return std::nullopt;
+    return !path.starts_with(windows) && !kNotGames.contains(path.substr(path.find_last_of(L'\\') + 1));
+}
 
+std::optional<std::wstring> GameDetector::resolve(const std::wstring& exePath, const Config& rules) const {
+    if (!canBeGame(exePath, rules)) return std::nullopt;
+    if (const AppRule* r = rules.rule(exePath)) return r->name;
+
+    const std::wstring path = norm(exePath);
+    const std::wstring file = path.substr(path.find_last_of(L'\\') + 1);
     const std::wstring steamDir = below(exePath, L"\\steamapps\\common\\");
     if (kSteamTools.contains(lower(steamDir)) || lower(steamDir).starts_with(L"proton")) return std::nullopt;
 

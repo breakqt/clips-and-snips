@@ -414,15 +414,32 @@ public:
             if (player_ && player_->update() && player_->picture()) {
                 picture_->set(player_->picture(), player_->size());
                 busy_ = std::max(busy_, 1);
+                fresh_ = true;
             }
-            if (!hidden && (playing || exporting_ || busy_ > 0)) {
+            // While playing, about 60 frames a second however fast the monitor is: each picture as it is due,
+            // and in between only what the moving marker needs.
+            const double due = drawnAt_ + (fresh_ ? 0.012 : 0.02);
+            if (!hidden && (playing ? nowSec() >= due : busy_ > 0)) {
                 if (busy_ > 0) --busy_;
+                fresh_ = false;
+                drawnAt_ = nowSec();
                 frame();
                 continue;
             }
-            // Nothing moves: sleep until something happens.
-            const DWORD nap = hidden ? (playing ? 15 : 200) : metering ? 33 : rescanAt_ ? 50 : 500;
-            MsgWaitForMultipleObjectsEx(watch_ != INVALID_HANDLE_VALUE, &watch_, nap, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            // Nothing to draw yet: sleep until something happens.
+            HANDLE handles[2];
+            DWORD count = 0;
+            if (watch_ != INVALID_HANDLE_VALUE) handles[count++] = watch_;
+            DWORD nap = hidden ? (playing ? 15 : 200) : metering ? 33 : rescanAt_ ? 50 : exporting_ ? 100 : 500;
+            if (playing && !hidden) {
+                // Timeouts are only good to 15 ms.
+                const double wait = std::max(0.0, fresh_ ? due - nowSec() : std::min(due - nowSec(), player_->untilNext()));
+                const LARGE_INTEGER t{.QuadPart = -std::max(1LL, std::llround(wait * 1e7))};
+                if (timer_ && SetWaitableTimer(timer_.get(), &t, 0, nullptr, nullptr, FALSE)) handles[count++] = timer_.get();
+                else nap = DWORD(wait * 1000) + 1;
+            }
+            const DWORD woke = MsgWaitForMultipleObjectsEx(count, handles, nap, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            if (woke == WAIT_TIMEOUT && exporting_) busy_ = std::max(busy_, 1);  // the progress bar
             if (occluded_ && swap_->Present(0, DXGI_PRESENT_TEST) != DXGI_STATUS_OCCLUDED) {
                 occluded_ = false;
                 busy_ = kSettle;
@@ -3499,6 +3516,9 @@ private:
     SIZE back_{};
     float scale_ = 1;
     int busy_ = kSettle;  // frames still to draw
+    bool fresh_ = false;  // the player's picture hasn't been drawn yet
+    double drawnAt_ = 0;
+    winrt::handle timer_{CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS)};
     bool inFrame_ = false, occluded_ = false;
 
     ConfigFile file_;

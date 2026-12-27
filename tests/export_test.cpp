@@ -258,6 +258,35 @@ static void pausedThumbnails(const fs::path& clip) {
     CHECK(thumbs.find(L"a") && thumbs.find(L"a")->image);
 }
 
+// Beyond the limit the longest unused go, but never one that the current frame shows.
+static void fewThumbnails() {
+    com_ptr<ID3D11Device> dev;
+    check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, dev.put(), nullptr, nullptr), "device");
+    Thumbnails thumbs(dev.get(), [] {});
+    constexpr int kMost = int(Thumbnails::kMost);
+    const auto make = [&](int from, int to) {  // of files that don't exist, which count as well
+        std::vector<std::pair<std::wstring, fs::path>> list;
+        for (int i = from; i < to; ++i) list.emplace_back(std::to_wstring(i), L"Z:\\none\\none.mp4");
+        thumbs.want(list);
+        for (const double t = nowSec(); !thumbs.find(std::to_wstring(to - 1)) && nowSec() - t < 10;) Sleep(5);
+    };
+    make(0, kMost);
+    thumbs.want({});
+    CHECK(thumbs.find(L"0"));  // now newer than 1 to 299
+    make(kMost, kMost + 10);
+    thumbs.want({});
+    int left = 0;
+    for (int i = 0; i < kMost + 10; ++i) left += thumbs.find(std::to_wstring(i)) != nullptr;
+    CHECK(left == kMost);
+    CHECK(thumbs.find(L"0") && thumbs.find(std::to_wstring(kMost)));
+    make(kMost + 10, kMost + 20);
+    for (int i = 0; i < kMost + 20; ++i) thumbs.find(std::to_wstring(i));
+    thumbs.want({});  // all on screen: all stay
+    left = 0;
+    for (int i = 0; i < kMost + 20; ++i) left += thumbs.find(std::to_wstring(i)) != nullptr;
+    CHECK(left == kMost + 10);
+}
+
 static void filmstrip(const fs::path& clip) {
     com_ptr<ID3D11Device> dev;
     check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, dev.put(), nullptr, nullptr), "device");
@@ -385,6 +414,7 @@ int wmain(int argc, wchar_t** argv) {
 
         filmstrip(clip);
         pausedThumbnails(clip);
+        fewThumbnails();
 
         // A clip from before the mix existed: only separate tracks, so it is made here.
         const fs::path old = dir / L"old.mp4";

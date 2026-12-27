@@ -354,7 +354,8 @@ TrimResult exportSized(const TrimJob& job, int64_t limit, std::atomic<float>& pr
     fs::path part = job.to;
     part += L".part";
     try {
-        double rate = std::min(double(plan->videoRate), room * 0.99);
+        // Going over costs a whole second pass, which is slow in AV1, so that leaves more room.
+        double rate = std::min(double(plan->videoRate), room * (av1 ? 0.97 : 0.99));
         for (int tries = 0;; ++tries) {
             if (rate < 50'000) throw std::runtime_error("too long for this size; trim it first");
             result.retries = tries;

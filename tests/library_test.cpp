@@ -176,6 +176,12 @@ static void detection(const fs::path& tmp) {
     is(L"D:\\SteamLibrary\\steamapps\\common\\wallpaper_engine\\wallpaper64.exe", nullptr);
     is(L"D:\\XboxGames\\Halo Infinite\\Content\\HaloInfinite.exe", L"Halo Infinite");
     is(L"C:\\Windows\\System32\\notepad.exe", nullptr);
+    // Only what could be a game is worth reading the stores again for.
+    CHECK(GameDetector::canBeGame(L"C:\\Games\\other.exe", c));
+    CHECK(!GameDetector::canBeGame(L"C:\\Program Files\\Google\\Chrome\\Application\\Chrome.exe", c));
+    CHECK(!GameDetector::canBeGame(L"C:\\Windows\\explorer.exe", c));
+    c.setRule({L"C:\\Games\\other.exe", L"", true});
+    CHECK(!GameDetector::canBeGame(L"C:\\Games\\other.exe", c));
     c.setRule({sdv + L"\\Stardew Valley.exe", L"Farm", false});
     c.setRule({sdv + L"\\StardewModdingAPI.exe", L"", true});
     c.setRule({L"C:\\Program Files\\VideoLAN\\VLC\\vlc.exe", L"Movies", false});

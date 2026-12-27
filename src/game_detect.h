@@ -16,6 +16,9 @@ public:
     // The game's name, or nothing if it isn't one. `rules` win over everything.
     std::optional<std::wstring> resolve(const std::wstring& exePath, const Config& rules) const;
 
+    // False for what never is a game, whatever the stores have on record: ignored programs, Windows' own, browsers and such.
+    static bool canBeGame(const std::wstring& exePath, const Config& rules);
+
     // Best name for a program that isn't a known game.
     static std::wstring describe(const std::wstring& exePath);
 
