@@ -99,29 +99,12 @@ static std::string megabytes(int64_t bytes) {
     return buf;
 }
 
-// To the thousandth, as the trim is typed.
+// To the thousandth, for the ends of the trim.
 static std::string timestamp(double t) {
     char buf[32];
     const int64_t ms = std::llround(std::max(t, 0.0) * 1000);
     snprintf(buf, sizeof buf, "%lld:%02lld.%03lld", ms / 60000, ms / 1000 % 60, ms % 1000);
     return buf;
-}
-
-// "75.5", "1:15.5" or "0:01:15.5".
-static std::optional<double> parseTimestamp(const char* text) {
-    double total = 0;
-    for (int parts = 1; parts <= 3; ++parts) {
-        while (*text == ' ') ++text;
-        if (!isdigit(static_cast<unsigned char>(*text)) && *text != '.') return std::nullopt;
-        char* end = nullptr;
-        total = total * 60 + std::strtod(text, &end);
-        if (end == text) return std::nullopt;
-        while (*end == ' ') ++end;
-        if (!*end) return std::isfinite(total) ? std::optional(total) : std::nullopt;
-        if (*end != ':') return std::nullopt;
-        text = end + 1;
-    }
-    return std::nullopt;
 }
 
 static std::string localTime(fs::file_time_type time) {
@@ -1195,12 +1178,18 @@ private:
     // How large an export would be as the trim stands now, and what it does to the clip. The second is for the tooltip.
     using Forecast = std::pair<std::string, std::string>;
 
+    // With the length that is kept, once that isn't the whole clip.
+    std::string outputLabel() const {
+        const bool trimmed = in_ > 0 || out_ < player_->duration();
+        return trimmed ? "Output: " + clock(out_ - in_) + " \xC2\xB7 " : "Output: ";
+    }
+
     Forecast losslessForecast(int unmuted) const {
         const double start = snapToKeyframe(player_->keyframes(), in_), seconds = std::max(0.0, out_ - start);
         // videoRate() is what H.264 would need; this is a copy, so its real size counts.
         const double video = double(player_->videoRate(start, out_)) * (player_->codec() == AV_CODEC_ID_AV1 ? kAv1Rate : 1);
         const int sound = !unmuted ? 0 : separate_ && unmuted > 1 ? unmuted + 1 : 1;
-        const std::string text = "Output: ~" + megabytes(int64_t((video + sound * 192'000.0) * seconds / 8)) + " \xC2\xB7 lossless";
+        const std::string text = outputLabel() + "~" + megabytes(int64_t((video + sound * 192'000.0) * seconds / 8)) + " \xC2\xB7 lossless";
         if (in_ - start < 0.05) return {text, "Starts exactly at your mark."};
         char early[48];
         snprintf(early, sizeof early, " \xC2\xB7 starts %.1f s early", in_ - start);
@@ -1219,7 +1208,7 @@ private:
         const bool sound = std::any_of(tracks.begin(), tracks.end(), [](const auto& t) { return !t.muted; });
         const auto bytes = int64_t(double(p->videoRate + (sound ? p->audioRate : 0)) * (out_ - in_) / 8);
         // Resolution and frame rate only show when the export lowers them.
-        std::string text = "Output: ", detail;
+        std::string text = outputLabel(), detail;
         if (p->width < s.cx || p->height < s.cy) {
             snprintf(buf, sizeof buf, "%d\xC3\x97%d \xC2\xB7 ", p->width, p->height);
             text += buf;
@@ -1242,7 +1231,7 @@ private:
     // One line right above the Export button, or two in a narrow panel. The room is always
     // that of the longest forecast, so the buttons stay put while the trim is dragged.
     static void drawForecast(const Forecast& forecast) {
-        const char* longest = "Output: 0000\xC3\x97" "0000 \xC2\xB7 000 fps \xC2\xB7 ~000 MB (slightly soft motion)";
+        const char* longest = "Output: 0:00.0 \xC2\xB7 0000\xC3\x97" "0000 \xC2\xB7 000 fps \xC2\xB7 ~000 MB (slightly soft motion)";
         const float width = ImGui::GetContentRegionAvail().x;
         const float room = ImGui::CalcTextSize(longest, nullptr, false, width).y;
         const float height = ImGui::CalcTextSize(forecast.first.c_str(), nullptr, false, width).y;
@@ -1911,53 +1900,13 @@ private:
         }
     }
 
-    // ---- trim, sound and export
+    // ---- sound and export
 
     void drawStudio() {
-        if (!player_) return ImGui::TextDisabled("Trim and export");
-        drawTrim();
-        divider();
+        if (!player_) return ImGui::TextDisabled("Sound and export");
         const int unmuted = drawTracks();
         divider();
         drawExport(unmuted);
-    }
-
-    // One end of the trim, typed. n: 0 = start, 1 = end.
-    void trimInput(int n, float width) {
-        const double frame = player_->frameTime(), length = player_->duration(), now = n ? out_ : in_;
-        const auto set = [&](double t) {
-            if (n) out_ = std::clamp(t, std::min(in_ + frame, length), length);
-            else in_ = std::clamp(t, 0.0, std::max(0.0, out_ - frame));
-            player_->pause();
-            player_->seek(n ? lastKept() : in_);
-        };
-        ImGui::PushID(n);
-        ImGui::SetNextItemWidth(width);
-        if (!typing_[n]) snprintf(typed_[n], sizeof typed_[n], "%s", timestamp(now).c_str());
-        ImGui::InputText("##time", typed_[n], sizeof typed_[n], ImGuiInputTextFlags_AutoSelectAll);
-        typing_[n] = ImGui::IsItemActive();
-        if (ImGui::IsItemDeactivatedAfterEdit())
-            if (const auto t = parseTimestamp(typed_[n]); t && std::abs(*t - now) >= 0.0005) set(*t);
-        ImGui::SetItemTooltip("%s of the trim: minutes, seconds and thousandths, or just seconds", n ? "End" : "Start");
-        ImGui::PopID();
-    }
-
-    void drawTrim() {
-        heading("Trim range");
-        const float gap = ImGui::GetStyle().ItemSpacing.x;
-        const float box = std::floor((ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("to").x - gap * 2) / 2);
-        trimInput(0, box);
-        ImGui::SameLine();
-        ImGui::TextColored(ImColor(kTaupe), "to");
-        ImGui::SameLine();
-        trimInput(1, box);
-        ImGui::AlignTextToFramePadding();
-        ImGui::Text("Selected  %s", timestamp(out_ - in_).c_str());
-        const float width = ImGui::CalcTextSize("Reset trim").x + ImGui::GetStyle().FramePadding.x * 2;
-        ImGui::SameLine(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - width);
-        ImGui::BeginDisabled(in_ == 0 && out_ == player_->duration());
-        if (ImGui::Button("Reset trim")) resetTrim();
-        ImGui::EndDisabled();
     }
 
     // Returns how many tracks aren't muted.
@@ -2905,8 +2854,6 @@ private:
     float volume_ = 1;  // of the preview, kept from clip to clip
     bool silent_ = false;
     double viewFrom_ = 0, viewLength_ = 1, followed_ = 0, panAt_ = 0;  // the part of the clip on the timeline
-    char typed_[2][24] = {};  // start and end of the trim
-    bool typing_[2] = {};
     int dragging_ = 0;  // 1 = playhead, 2 = start, 3 = end
     bool resume_ = false, pressedInside_ = false;  // the second: the last press on the timeline was inside the bracket
     double draggedTo_ = -1, grabbed_ = 0;  // grabbed_: where the mouse has taken a handle, before limits
