@@ -1192,7 +1192,7 @@ private:
         return buf;
     }
 
-    // How large an export would be as the trim stands now, and what it does to the clip.
+    // How large an export would be as the trim stands now, and what it does to the clip. The second is for the tooltip.
     using Forecast = std::pair<std::string, std::string>;
 
     Forecast losslessForecast(int unmuted) const {
@@ -1200,36 +1200,55 @@ private:
         // videoRate() is what H.264 would need; this is a copy, so its real size counts.
         const double video = double(player_->videoRate(start, out_)) * (player_->codec() == AV_CODEC_ID_AV1 ? kAv1Rate : 1);
         const int sound = !unmuted ? 0 : separate_ && unmuted > 1 ? unmuted + 1 : 1;
-        char buf[128] = "Starts exactly at your mark.";
-        if (in_ - start >= 0.05) snprintf(buf, sizeof buf, "Starts %.1f s before your mark: a lossless cut needs a keyframe.", in_ - start);
-        return {"Size: about " + megabytes(int64_t((video + sound * 192'000.0) * seconds / 8)), buf};
+        const std::string text = "Output: ~" + megabytes(int64_t((video + sound * 192'000.0) * seconds / 8)) + " \xC2\xB7 lossless";
+        if (in_ - start < 0.05) return {text, "Starts exactly at your mark."};
+        char early[48];
+        snprintf(early, sizeof early, " \xC2\xB7 starts %.1f s early", in_ - start);
+        return {text + early, "A lossless cut can only start on a keyframe,\nso it begins a little before your mark."};
     }
 
     Forecast smallForecast() const {
         const SIZE s = player_->size();
         const auto p = planSized(s.cx, s.cy, player_->frameRate(), player_->videoRate(in_, out_), out_ - in_, limitBytes_, av1_);
-        if (!p) return {"Too long to fit in " + limitText(), "Trim it first."};
+        char buf[64];
+        if (!p) {
+            snprintf(buf, sizeof buf, "Too long for %g MB \xC2\xB7 trim it first", double(limitBytes_) / 1e6);
+            return {buf, ""};
+        }
         const auto& tracks = player_->tracks();
         const bool sound = std::any_of(tracks.begin(), tracks.end(), [](const auto& t) { return !t.muted; });
         const auto bytes = int64_t(double(p->videoRate + (sound ? p->audioRate : 0)) * (out_ - in_) / 8);
-        // What the export gives up shows as "from -> to"; anything kept is just the value.
-        char size[64], rate[32], buf[256];
-        if (p->width < s.cx || p->height < s.cy) snprintf(size, sizeof size, "%ldx%ld -> %dx%d", s.cx, s.cy, p->width, p->height);
-        else snprintf(size, sizeof size, "%dx%d", p->width, p->height);
-        if (p->every > 1) snprintf(rate, sizeof rate, "%d -> %.0f fps", p->fps, double(p->fps) / p->every);
-        else snprintf(rate, sizeof rate, "%d fps", p->fps);
-        snprintf(buf, sizeof buf, "%s at %s. %s", size, rate,
-                 p->quality >= 1.8    ? "Should look sharp."
-                 : p->quality >= 1.25 ? "Fast motion will soften a little."
-                 : p->quality >= 0.7  ? "Fast motion will look soft."
-                                      : "Will look poor; a shorter trim helps.");
-        return {"Size: about " + megabytes(std::min(bytes, limitBytes_)) + " of " + limitText(), buf};
+        // Resolution and frame rate only show when the export lowers them.
+        std::string text = "Output: ", detail;
+        if (p->width < s.cx || p->height < s.cy) {
+            snprintf(buf, sizeof buf, "%d\xC3\x97%d \xC2\xB7 ", p->width, p->height);
+            text += buf;
+            snprintf(buf, sizeof buf, "The clip is %ld\xC3\x97%ld. ", s.cx, s.cy);
+            detail += buf;
+        }
+        if (p->every > 1) {
+            snprintf(buf, sizeof buf, "%.0f fps \xC2\xB7 ", double(p->fps) / p->every);
+            text += buf;
+            snprintf(buf, sizeof buf, "The clip is %d fps. ", p->fps);
+            detail += buf;
+        }
+        text += "~" + megabytes(std::min(bytes, limitBytes_));
+        if (p->quality < 0.7) return {text + " (poor quality)", detail + "A shorter trim helps."};
+        if (p->quality < 1.25) return {text + " (soft motion)", detail + "Fast motion will look soft."};
+        if (p->quality < 1.8) return {text + " (slightly soft motion)", detail + "Fast motion will soften a little."};
+        return {text, detail + "Should look sharp."};
     }
 
-    // Room for the longest forecast at this width, so the buttons stay put while the trim is dragged.
-    static float forecastHeight() {
-        const char* longest = "0000x0000 -> 0000x0000 at 000 -> 00 fps. Will look poor; a shorter trim helps.";
-        return ImGui::CalcTextSize(longest, nullptr, false, ImGui::GetContentRegionAvail().x).y + ImGui::GetStyle().ItemSpacing.y;
+    // One line right above the Export button, or two in a narrow panel. The room is always
+    // that of the longest forecast, so the buttons stay put while the trim is dragged.
+    static void drawForecast(const Forecast& forecast) {
+        const char* longest = "Output: 0000\xC3\x97" "0000 \xC2\xB7 000 fps \xC2\xB7 ~000 MB (slightly soft motion)";
+        const float width = ImGui::GetContentRegionAvail().x;
+        const float room = ImGui::CalcTextSize(longest, nullptr, false, width).y;
+        const float height = ImGui::CalcTextSize(forecast.first.c_str(), nullptr, false, width).y;
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + std::max(0.f, room - height));
+        ImGui::TextWrapped("%s", forecast.first.c_str());
+        if (!forecast.second.empty()) ImGui::SetItemTooltip("%s", forecast.second.c_str());
     }
 
     // ---- drawing
@@ -1969,57 +1988,38 @@ private:
     }
 
     void drawExport(int unmuted) {
-        const ImGuiStyle& style = ImGui::GetStyle();
         const float all = ImGui::GetContentRegionAvail().x, second = ImGui::GetCursorPosX() + std::floor(all / 2);
-        const float edge = ImGui::GetCursorScreenPos().x + all;
         heading("Export & sharing");
 
-        // As high whatever the forecast says, so the buttons stay put.
-        const float after = ImGui::GetCursorPosY() + ImGui::GetTextLineHeightWithSpacing() + forecastHeight();
-        const auto [size, detail] = small_ ? smallForecast() : losslessForecast(unmuted);
-        ImGui::TextUnformatted(size.c_str());
-        hint(detail.c_str());
-        ImGui::SetCursorPosY(after);
+        checkbox("Compress", &small_);
+        ImGui::SetItemTooltip("Export to under %g MB, for Discord and the like.\nOff: lossless, the video is copied as it is.", double(limitBytes_) / 1e6);
+        if (small_) {
+            if (ImGui::RadioButton("H.264", !av1_)) av1_ = false;
+            ImGui::SetItemTooltip("Plays almost everywhere.");
+            ImGui::SameLine(second);
+            if (ImGui::RadioButton("AV1", av1_)) av1_ = true;
+            ImGui::SetItemTooltip("Sharper at the same size, but some older\nphones and PCs can't play it.");
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted("Target size");
+            ImGui::SameLine(second);
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            // The same setting as in the Settings tab.
+            if (const auto v = number("##target", cfg_.exportLimitMB, {10, 20, 50, 100}, "%g MB"))
+                if (!change([&](Config& c) { c.exportLimitMB = *v; })) problem_ = settingsProblem_;
+        } else {
+            ImGui::BeginDisabled(unmuted < 2);
+            checkbox("Keep separate tracks", &separate_);
+            ImGui::EndDisabled();
+            ImGui::SetItemTooltip("Off: one track with everything that isn't muted.\n"
+                                  "On: the same, followed by each track on its own\nas it was recorded, for editing.");
+        }
 
+        drawForecast(small_ ? smallForecast() : losslessForecast(unmuted));
         ImGui::BeginDisabled(exporting_);
         if (brownButton("Export", {all, std::floor(ImGui::GetFrameHeight() * 1.2f)})) startExport(small_);
-        if (!small_) ImGui::SetItemTooltip("Copies the video as it is, in the clip's own format.");
+        if (ImGui::Button("Save as\xE2\x80\xA6", {all, 0})) later_ = [this] { saveAs(small_); };
         drawExported();
-        ImGui::PushStyleColor(ImGuiCol_Text, kMauve);
-        ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32_BLACK_TRANS);
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
-        ImGui::PushStyleVarX(ImGuiStyleVar_FramePadding, std::floor(4 * scale_));
-        if (ImGui::Button("Save as\xE2\x80\xA6")) later_ = [this] { saveAs(small_); };
-        ImGui::PopStyleVar(2);
-        ImGui::PopStyleColor();
         ImGui::EndDisabled();
-        ImGui::SameLine();
-        if (small_ ? brownButton("Compress", {0, 0}) : ImGui::Button("Compress")) small_ = !small_;
-        ImGui::SetItemTooltip("Export to under %s, for Discord and the like", limitText().c_str());
-        // On the same line if there is room.
-        const char* separate = "Keep separate tracks";
-        const float width = ImGui::GetFrameHeight() + style.ItemInnerSpacing.x + ImGui::CalcTextSize(separate).x;
-        if (ImGui::GetItemRectMax().x + style.ItemSpacing.x + width <= edge) ImGui::SameLine(ImGui::GetCursorPosX() + all - width);
-        ImGui::BeginDisabled(small_ || unmuted < 2);
-        checkbox(separate, &separate_);
-        ImGui::EndDisabled();
-        ImGui::PopStyleColor();
-        ImGui::SetItemTooltip("Lossless export only.\n"
-                              "Off: one track with everything that isn't muted.\n"
-                              "On: the same, followed by each track on its own\nas it was recorded, for editing.");
-        if (!small_) return;
-        if (ImGui::RadioButton("H.264", !av1_)) av1_ = false;
-        ImGui::SetItemTooltip("Plays almost everywhere.");
-        ImGui::SameLine(second);
-        if (ImGui::RadioButton("AV1", av1_)) av1_ = true;
-        ImGui::SetItemTooltip("Sharper at the same size, but some older\nphones and PCs can't play it.");
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted("Target size");
-        ImGui::SameLine(second);
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        // The same setting as in the Settings tab.
-        if (const auto v = number("##target", cfg_.exportLimitMB, {10, 20, 50, 100}, "%g MB"))
-            if (!change([&](Config& c) { c.exportLimitMB = *v; })) problem_ = settingsProblem_;
     }
 
     // ---- the timeline
