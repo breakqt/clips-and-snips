@@ -1031,23 +1031,28 @@ private:
 
     void playPause() {
         if (player_->playing()) return player_->pause();
-        const double at = player_->shownFrame().first;
-        const double last = player_->shownFrame().second;
-        // Inside the trim it stops at the end of it; from that end it starts over.
-        double stop = player_->duration();
-        if (at < out_ - 0.001) stop = out_;
-        if (last >= stop - 0.001) {
-            player_->seek(in_);
-            stop = out_;
-        }
-        player_->play(stop);
+        // Only the trim plays: from its start if the picture is outside it or its last one.
+        const auto [from, to] = player_->shownFrame();
+        if (to <= in_ + 0.001 || to >= out_ - player_->frameTime() / 2) player_->seek(in_);
+        player_->play(out_);
+    }
+
+    // A time within the last picture an export keeps.
+    double lastKept() const { return std::max(in_, out_ - 0.002); }
+
+    // After the end of the trim moved: playback stops at the new one.
+    void retarget() {
+        if (!player_->playing()) return;
+        player_->pause();
+        if (player_->shownFrame().second < out_ - player_->frameTime() / 2) player_->play(out_);
     }
 
     void jump(double t) {
         const bool was = player_->playing();
         player_->pause();
+        if (was) t = std::clamp(t, in_, lastKept());
         player_->seek(t);
-        if (was) player_->play(t < out_ - 0.001 ? out_ : player_->duration());
+        if (was) player_->play(out_);
     }
 
     void step(double t) {
@@ -1057,12 +1062,15 @@ private:
 
     void setIn(double t) {
         in_ = std::clamp(t, 0.0, std::max(0.0, player_->duration() - player_->frameTime()));
-        if (out_ <= in_) out_ = player_->duration();
+        if (out_ > in_) return;
+        out_ = player_->duration();
+        retarget();
     }
 
     void setOut(double t) {
         out_ = std::clamp(t, player_->frameTime(), player_->duration());
         if (in_ >= out_) in_ = 0;
+        retarget();
     }
 
     void keys() {
@@ -1079,7 +1087,7 @@ private:
         if (hit(ImGuiKey_Comma, true)) step(from - 0.002);
         if (hit(ImGuiKey_Period, true)) step(to + 0.002);
         if (hit(ImGuiKey_Home)) jump(in_);
-        if (hit(ImGuiKey_End)) jump(out_ - player_->frameTime() / 2);
+        if (hit(ImGuiKey_End)) jump(lastKept());
         if (hit(ImGuiKey_S)) toggleStar(selected_);
         if (hit(ImGuiKey_Escape)) close();
     }
@@ -1777,7 +1785,7 @@ private:
         if (iconButton("##forward", Icon::Forward, "Next frame (.)")) step(to + 0.002);
         ImGui::PopItemFlag();
         ImGui::SameLine();
-        if (iconButton("##last", Icon::Last, "To the end of the trim (End)")) jump(out_ - player_->frameTime() / 2);
+        if (iconButton("##last", Icon::Last, "To the end of the trim (End)")) jump(lastKept());
         ImGui::SameLine();
         ImGui::AlignTextToFramePadding();
         // In a small window the length makes way for the volume.
@@ -1886,7 +1894,7 @@ private:
             if (n) out_ = std::clamp(t, std::min(in_ + frame, length), length);
             else in_ = std::clamp(t, 0.0, std::max(0.0, out_ - frame));
             player_->pause();
-            player_->seek(n ? out_ - frame / 2 : in_);
+            player_->seek(n ? lastKept() : in_);
         };
         ImGui::PushID(n);
         ImGui::SetNextItemWidth(width);
@@ -1916,6 +1924,7 @@ private:
         if (ImGui::Button("Reset trim")) {
             in_ = 0;
             out_ = player_->duration();
+            retarget();
         }
         ImGui::EndDisabled();
     }
@@ -2027,13 +2036,14 @@ private:
     }
 
     void drawTimeline() {
-        const float w = ImGui::GetContentRegionAvail().x, names = std::floor(104 * scale_), edge = 7 * scale_, h = rowsHeight();
+        const float w = ImGui::GetContentRegionAvail().x, names = std::floor(104 * scale_), h = rowsHeight();
+        const float grip = std::floor(12 * scale_), edge = grip + 2 * scale_;  // the handles sit outside what is kept
         const ImVec2 at = ImGui::GetCursorScreenPos();
         const double length = std::max(player_->duration(), 0.001);
         const float x0 = at.x + names + edge, span = std::max(1.f, w - names - edge * 2);
 
         // Follows the playhead, but only when that moves, so the view can be moved away from it.
-        const double playhead = player_->position();
+        double playhead = player_->position();
         if (playhead != followed_ && !dragging_ && (playhead < viewFrom_ || playhead > viewFrom_ + viewLength_)) setView(viewLength_, playhead, 0.1);
         followed_ = playhead;
 
@@ -2044,36 +2054,59 @@ private:
         const float mouse = io.MousePos.x;
         const auto x = [&](double t) { return x0 + float((t - viewFrom_) / viewLength_ * span); };
         const auto time = [&](float px) { return viewFrom_ + std::clamp(double(px - x0) / span, 0.0, 1.0) * viewLength_; };
-        if (hovered && io.MouseWheel != 0) {
-            if (io.KeyShift) setView(viewLength_, viewFrom_ - io.MouseWheel * viewLength_ * 0.15, 0);
-            else setView(viewLength_ * std::pow(0.8, io.MouseWheel), time(mouse), std::clamp(double(mouse - x0) / span, 0.0, 1.0));
+        const float film = at.y + std::floor(18 * scale_), waves = film + std::floor(46 * scale_), bottom = at.y + h, x1 = x0 + span;
+        if ((hovered || dragging_) && io.MouseWheel != 0) {
+            const double zoomed = viewLength_ * std::pow(0.8, io.MouseWheel);
+            // A handle being dragged stays where it is on the screen.
+            if (const double held = dragging_ == 2 ? in_ : out_; dragging_ > 1) setView(zoomed, held, std::clamp((held - viewFrom_) / viewLength_, 0.0, 1.0));
+            else if (io.KeyShift) setView(viewLength_, viewFrom_ - io.MouseWheel * viewLength_ * 0.15, 0);
+            else setView(zoomed, time(mouse), std::clamp(double(mouse - x0) / span, 0.0, 1.0));
         }
 
-        const float di = std::abs(mouse - x(in_)), dout = std::abs(mouse - x(out_));
+        // Which handle is under the mouse. The ruler above them always moves the playhead.
+        const float slop = 4 * scale_, din = std::abs(mouse - (x(in_) - grip / 2)), dout = std::abs(mouse - (x(out_) + grip / 2));
+        const int over = !hovered || io.MousePos.y < film || std::min(din, dout) > grip / 2 + slop ? 0 : din < dout ? 2 : 3;
         if (ImGui::IsItemActivated()) {
-            dragging_ = di > edge && dout > edge ? 1 : di < dout ? 2 : 3;
+            dragging_ = over ? over : 1;
             resume_ = dragging_ == 1 && player_->playing();
             player_->pause();
             draggedTo_ = -1;
+            grabbed_ = over == 2 ? in_ : out_;
+            grabX_ = mouse;
         }
-        if (ImGui::IsItemActive() && dragging_) {
+        if (ImGui::IsItemActive() && dragging_ == 1) {
             const double t = std::min(time(mouse), length);
-            if (t != draggedTo_) {
-                draggedTo_ = t;
-                if (dragging_ == 2) in_ = std::clamp(t, 0.0, std::max(0.0, out_ - player_->frameTime()));
-                if (dragging_ == 3) out_ = std::clamp(t, std::min(in_ + player_->frameTime(), length), length);
-                player_->seek(dragging_ == 2 ? in_ : dragging_ == 3 ? out_ - player_->frameTime() / 2 : t);
+            if (t != draggedTo_) player_->seek(draggedTo_ = t);
+        } else if (ImGui::IsItemActive() && dragging_) {
+            // By how far the mouse moved, so that a handle doesn't jump to it when grabbed.
+            double& end = dragging_ == 2 ? in_ : out_;
+            if (mouse != grabX_) {
+                const double frame = player_->frameTime();
+                // Past a limit the mouse has to come back first, except at the slow speed.
+                if (io.KeyShift) grabbed_ = end;
+                grabbed_ += double(mouse - grabX_) / span * viewLength_ * (io.KeyShift ? 0.1 : 1);
+                grabX_ = mouse;
+                const double t = std::clamp(grabbed_, std::min(viewFrom_, end), std::max(viewFrom_ + viewLength_, end));
+                if (dragging_ == 2) in_ = std::clamp(t, 0.0, std::max(0.0, out_ - frame));
+                else out_ = std::clamp(t, std::min(in_ + frame, length), length);
+            }
+            // The playhead goes along, which also keeps it inside the trim.
+            if (end != draggedTo_) {
+                draggedTo_ = end;
+                player_->seek(dragging_ == 2 ? in_ : lastKept());
             }
         } else if (dragging_) {
-            if (resume_) player_->play(draggedTo_ < out_ - 0.001 ? out_ : player_->duration());
+            if (resume_ && draggedTo_ >= in_ && draggedTo_ < out_ - 0.001) player_->play(out_);
             dragging_ = 0;
         }
-        if (dragging_ > 1 || (hovered && std::min(di, dout) <= edge)) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-        if (hovered || dragging_)
-            ImGui::SetTooltip("%s", timestamp(dragging_ == 2 ? in_ : dragging_ == 3 ? out_ : std::min(time(mouse), length)).c_str());
+        if (dragging_) playhead = player_->position();
+        if (dragging_ > 1 || (!dragging_ && over)) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+        if (hovered || dragging_) {
+            const int end = dragging_ ? dragging_ : over;
+            ImGui::SetTooltip("%s", timestamp(end == 2 ? in_ : end == 3 ? out_ : std::min(time(mouse), length)).c_str());
+        }
 
         ImDrawList* dl = ImGui::GetWindowDrawList();
-        const float film = at.y + std::floor(18 * scale_), waves = film + std::floor(46 * scale_), bottom = at.y + h, x1 = x0 + span;
         const float gap = std::floor(3 * scale_), wave = waveHeight();
         const auto name = [&](const char* text, float top, float height, ImU32 colour) {
             dl->PushClipRect({at.x, top}, {at.x + names - 4 * scale_, top + height}, true);
@@ -2097,23 +2130,28 @@ private:
         const float xi = x(in_), xo = x(out_), xk = small_ ? xi : x(snapToKeyframe(player_->keyframes(), in_));
         // Darker than the rows, so that it also shows where they are empty.
         static constexpr ImU32 kShade = IM_COL32(0x14, 0x11, 0x19, 255);
-        dl->AddRectFilled({x0, film}, {xk, bottom}, faded(kShade, 175));
-        dl->AddRectFilled({xk, film}, {xi, bottom}, faded(kShade, 95));
-        dl->AddRectFilled({xo, film}, {x1, bottom}, faded(kShade, 175));
-        dl->AddRectFilled({xi, film}, {xo, film + 2 * scale_}, kBrown);
-        dl->AddRectFilled({xi, waves - 2 * scale_}, {xo, waves}, kBrown);
+        dl->AddRectFilled({x0, film}, {xk, bottom}, faded(kShade, 205));
+        dl->AddRectFilled({xk, film}, {xi, bottom}, faded(kShade, 120));
+        dl->AddRectFilled({xo, film}, {x1, bottom}, faded(kShade, 205));
         dl->PopClipRect();
 
+        // One bracket around what is kept: a handle outside each end, joined along the top and bottom of the film.
         dl->PushClipRect({x0 - edge, at.y}, {x1 + edge, bottom}, true);
-        for (const float px : {xi, xo}) {
-            // The mauve edge, as brown alone is hard to see on a dark picture.
-            const ImVec2 a{px - 5 * scale_, film}, b{px + 5 * scale_, bottom};
-            dl->AddRectFilled(a, b, kBrown, 3 * scale_);
-            dl->AddRect(a, b, kMauve, 3 * scale_);
-            const float mid = (film + waves) / 2;
-            for (const float dx : {-1.5f, 1.5f})
-                dl->AddLine({px + dx * scale_, mid - 7 * scale_}, {px + dx * scale_, mid + 7 * scale_}, IM_COL32_WHITE, std::max(1.f, scale_));
+        // Mauve, as brown is hard to see on a dark picture.
+        const ImU32 bracket = dragging_ > 1 || (!dragging_ && over) ? kText : kMauve;
+        const float bar = std::max(2.f, std::floor(3 * scale_)), round = 5 * scale_, mid = (film + waves) / 2;
+        dl->AddRectFilled({xi - grip, film}, {xi, waves}, bracket, round, ImDrawFlags_RoundLeft);
+        dl->AddRectFilled({xo, film}, {xo + grip, waves}, bracket, round, ImDrawFlags_RoundRight);
+        // Not into the margins when an end is out of view.
+        if (const float l = std::max(xi, x0), r = std::min(xo, x1); l < r) {
+            dl->AddRectFilled({l, film}, {r, film + bar}, bracket);
+            dl->AddRectFilled({l, waves - bar}, {r, waves}, bracket);
         }
+        for (const float c : {xi - grip / 2, xo + grip / 2})
+            dl->AddRectFilled({c - 1 * scale_, mid - 8 * scale_}, {c + 1 * scale_, mid + 8 * scale_}, kWindow, 1 * scale_);
+        // The ends go on through the sound, thinly.
+        dl->AddRectFilled({xi - 1 * scale_, waves}, {xi, bottom}, bracket);
+        dl->AddRectFilled({xo, waves}, {xo + 1 * scale_, bottom}, bracket);
         const float px = x(playhead);
         dl->AddRectFilled({px - 1 * scale_, at.y}, {px + 1 * scale_, bottom}, IM_COL32_WHITE);
         dl->PopClipRect();
@@ -2222,6 +2260,7 @@ private:
                               "Home / End: go to the start or end\n"
                               "S: star the clip\n"
                               "Esc: close the clip\n"
+                              "Shift while dragging a handle: slower\n"
                               "Wheel on the timeline: zoom\n"
                               "Shift+wheel: move along");
         ImGui::SameLine();
@@ -2829,7 +2868,8 @@ private:
     bool typing_[2] = {};
     int dragging_ = 0;  // 1 = playhead, 2 = start, 3 = end
     bool resume_ = false;
-    double draggedTo_ = -1;
+    double draggedTo_ = -1, grabbed_ = 0;  // grabbed_: where the mouse has taken a handle, before limits
+    float grabX_ = 0;
     std::string problem_, note_;
 
     bool separate_ = false, exporting_ = false;
