@@ -1040,6 +1040,12 @@ private:
     // A time within the last picture an export keeps.
     double lastKept() const { return std::max(in_, out_ - 0.002); }
 
+    void resetTrim() {
+        in_ = 0;
+        out_ = player_->duration();
+        retarget();
+    }
+
     // After the end of the trim moved: playback stops at the new one.
     void retarget() {
         if (!player_->playing()) return;
@@ -1084,7 +1090,10 @@ private:
 
     void saveAs(bool sized) {
         if (!player_ || exporting_) return;
-        const auto failed = [&](const std::string& why) { problem_ = "Export failed: " + why; };
+        const auto failed = [&](const std::string& why) {
+            exported_.clear();
+            problem_ = "Export failed: " + why;
+        };
         try {
             const fs::path usual = exportPath(sized);
             com_ptr<IFileSaveDialog> d;
@@ -1787,6 +1796,7 @@ private:
             int percent = int(std::lround(volume_ * 100));
             const int before = percent;
             slider("##volume", &percent, 0, 100, "%d%%");
+            if (sliderReset()) percent = 100;
             ImGui::SetItemTooltip("Preview volume only. Exports aren't affected.");
             if (percent != before) {
                 volume_ = float(percent) / 100;
@@ -1829,18 +1839,39 @@ private:
                 if (ImGui::Button("Cancel")) cancel_ = true;
             }
         } else if (problem_.empty() && !exported_.empty()) {
-            if (ImGui::Button("Copy file")) note_ = copyFile(wnd_, exported_) ? "Copied, ready to paste" : "The clipboard is in use, try again";
-            ImGui::SameLine();
-            if (ImGui::Button("Open folder") && !showInFolder(exported_)) note_ = "The folder can't be opened";
-            ImGui::SameLine();
             // The note goes first so it is never cut off.
             const std::string text = (note_.empty() ? "" : note_ + "  \xC2\xB7  ") + clock(result_.seconds) + "  \xC2\xB7  " + megabytes(result_.bytes) +
                                      "  \xC2\xB7  " + utf8(exported_.filename());
             ImGui::TextUnformatted(text.c_str());
-            ImGui::SetItemTooltip("%s", (utf8(exported_.native()) + (exportingSmall_ ? "\n" + encodeDetails(result_) : "")).c_str());
+            ImGui::SetItemTooltip("%s", exportDetails().c_str());
         } else {
             drawMessage();
         }
+    }
+
+    std::string exportDetails() const { return utf8(exported_.native()) + (exportingSmall_ ? "\n" + encodeDetails(result_) : ""); }
+
+    // What to do with the open clip's last export.
+    void drawExported() {
+        if (exported_.empty()) return;
+        const auto say = [this](const char* text) {
+            problem_.clear();  // it would hide the note
+            note_ = text;
+        };
+        if (ImGui::Button("Copy file")) say(copyFile(wnd_, exported_) ? "Copied, ready to paste" : "The clipboard is in use, try again");
+        ImGui::SameLine();
+        if (ImGui::Button("Open folder") && !showInFolder(exported_)) say("The folder can't be opened");
+        ImGui::SameLine();
+        const float room = ImGui::GetContentRegionAvail().x;
+        if (room < 40 * scale_) return ImGui::NewLine();
+        const std::string name = utf8(exported_.filename());
+        const ImVec2 at = ImGui::GetCursorScreenPos(), size{room, ImGui::GetFrameHeight()};
+        ImGui::Dummy(size);
+        ImGui::SetItemTooltip("%s", exportDetails().c_str());
+        ImGui::PushStyleColor(ImGuiCol_Text, kTaupe);
+        ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), {at.x, at.y + ImGui::GetStyle().FramePadding.y}, {at.x + size.x, at.y + size.y},
+                                  at.x + size.x, name.c_str(), nullptr, nullptr);
+        ImGui::PopStyleColor();
     }
 
     void drawMessage() {
@@ -1906,11 +1937,7 @@ private:
         const float width = ImGui::CalcTextSize("Reset trim").x + ImGui::GetStyle().FramePadding.x * 2;
         ImGui::SameLine(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - width);
         ImGui::BeginDisabled(in_ == 0 && out_ == player_->duration());
-        if (ImGui::Button("Reset trim")) {
-            in_ = 0;
-            out_ = player_->duration();
-            retarget();
-        }
+        if (ImGui::Button("Reset trim")) resetTrim();
         ImGui::EndDisabled();
     }
 
@@ -1931,6 +1958,7 @@ private:
             int percent = int(std::lround(k.volume * 100));
             const int before = percent;
             slider("##volume", &percent, 0, 200, "%d%%");
+            if (sliderReset()) percent = 100;
             if (percent != before) k.volume = float(percent) / 100;
             ImGui::EndDisabled();
             ImGui::SetItemTooltip("For the preview and the export. At 100%% the sound isn't touched.");
@@ -1956,6 +1984,7 @@ private:
         ImGui::BeginDisabled(exporting_);
         if (brownButton("Export", {all, std::floor(ImGui::GetFrameHeight() * 1.2f)})) startExport(small_);
         if (!small_) ImGui::SetItemTooltip("Copies the video as it is, in the clip's own format.");
+        drawExported();
         ImGui::PushStyleColor(ImGuiCol_Text, kMauve);
         ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32_BLACK_TRANS);
         ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
@@ -2051,7 +2080,14 @@ private:
         // Which handle is under the mouse. The ruler above them always moves the playhead.
         const float slop = 4 * scale_, din = std::abs(mouse - (x(in_) - grip / 2)), dout = std::abs(mouse - (x(out_) + grip / 2));
         const int over = !hovered || io.MousePos.y < film || std::min(din, dout) > grip / 2 + slop ? 0 : din < dout ? 2 : 3;
-        if (ImGui::IsItemActivated()) {
+        const bool activated = ImGui::IsItemActivated();
+        const bool inside = !over && io.MousePos.y >= film && mouse > x(in_) && mouse < x(out_);
+        // Both clicks have to be inside the bracket, not on a handle or the ruler.
+        const bool reset = activated && inside && pressedInside_ && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && (in_ > 0 || out_ < player_->duration());
+        if (activated) pressedInside_ = inside;
+        if (reset) {
+            resetTrim();
+        } else if (activated) {
             dragging_ = over ? over : 1;
             resume_ = dragging_ == 1 && player_->playing();
             player_->pause();
@@ -2086,7 +2122,8 @@ private:
         }
         if (dragging_) playhead = player_->position();
         if (dragging_ > 1 || (!dragging_ && over)) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-        if (hovered || dragging_) {
+        const bool fine = dragging_ > 1 && io.KeyShift;  // has its own readout, above the handle
+        if ((hovered || dragging_) && !fine) {
             const int end = dragging_ ? dragging_ : over;
             ImGui::SetTooltip("%s", timestamp(end == 2 ? in_ : end == 3 ? out_ : std::min(time(mouse), length)).c_str());
         }
@@ -2140,6 +2177,16 @@ private:
         const float px = x(playhead);
         dl->AddRectFilled({px - 1 * scale_, at.y}, {px + 1 * scale_, bottom}, IM_COL32_WHITE);
         dl->PopClipRect();
+        if (fine) {
+            const std::string text = timestamp(dragging_ == 2 ? in_ : out_) + " \xC2\xB7 fine";
+            const float size = ImGui::GetFontSize() * 0.78f, pad = 5 * scale_;
+            const ImVec2 t = ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0, text.c_str());
+            const float width = t.x + pad * 2, low = film - 2 * scale_, high = low - t.y - 2 * scale_;
+            const float middle = dragging_ == 2 ? xi - grip / 2 : xo + grip / 2;
+            const float left = std::floor(std::max(x0 - edge, std::min(middle - width / 2, x1 + edge - width)));
+            dl->AddRectFilled({left, high}, {left + width, low}, kWindow, 4 * scale_);
+            dl->AddText(ImGui::GetFont(), size, {left + pad, high + 1 * scale_}, kText, text.c_str());
+        }
         top = waves + gap;
         for (const auto& t : player_->tracks()) {
             name(t.title.c_str(), top, wave, t.muted ? faded(kMauve, 110) : kMauve);
@@ -2238,6 +2285,8 @@ private:
                               "S: star the clip\n"
                               "Esc: close the clip\n"
                               "Shift while dragging a handle: slower\n"
+                              "Double-click inside the trim: reset it\n"
+                              "Double-click a volume or the zoom: reset it\n"
                               "Wheel on the timeline: zoom\n"
                               "Shift+wheel: move along");
         ImGui::SameLine();
@@ -2252,8 +2301,14 @@ private:
         ImGui::SameLine();
         int percent = most > 0 ? int(std::lround(std::log(player_->duration() / viewLength_) / most * 100)) : 0;
         const int before = percent;
-        slider("##zoom", &percent, 0, 100, "%d%%");
-        if (percent != before) {
+        // The slider's own percentage would mean nothing beside this, so it can't be typed.
+        const double zoom = player_->duration() / viewLength_;
+        char shown[32] = "Fit";
+        if (viewLength_ < player_->duration()) snprintf(shown, sizeof shown, zoom < 99.95 ? "%.1fx" : "%.0fx", zoom);
+        slider("##zoom", &percent, 0, 100, "%d%%", ImGuiSliderFlags_NoInput, shown);
+        if (sliderReset()) {
+            setView(player_->duration(), 0, 0);
+        } else if (percent != before) {
             // Around the playhead if that shows, or else the middle.
             const double p = (player_->position() - viewFrom_) / viewLength_, part = p >= 0 && p <= 1 ? p : 0.5;
             setView(player_->duration() * std::exp(-most * percent / 100), viewFrom_ + part * viewLength_, part);
@@ -2294,7 +2349,8 @@ private:
 
     // ImGui's slider with its own drawing hidden: a slim bar, filled up to the thumb, and the value on
     // its right. The value is only drawn, so the slider is still the last item for the caller.
-    void slider(const char* id, int* v, int min, int max, const char* format, ImGuiSliderFlags flags = 0) const {
+    // shown: drawn in place of the value.
+    void slider(const char* id, int* v, int min, int max, const char* format, ImGuiSliderFlags flags = 0, const char* shown = nullptr) const {
         char text[32];
         const float room = ImGui::CalcTextSize("600 s").x + 12 * scale_;
         const bool typing = ImGui::TempInputIsActive(ImGui::GetID(id));  // after a Ctrl+click
@@ -2309,7 +2365,8 @@ private:
 
         const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
         ImDrawList* dl = ImGui::GetWindowDrawList();
-        snprintf(text, sizeof text, format, *v);
+        if (shown) snprintf(text, sizeof text, "%s", shown);
+        else snprintf(text, sizeof text, format, *v);
         dl->AddText({b.x + room - ImGui::CalcTextSize(text).x, a.y + ImGui::GetStyle().FramePadding.y}, ImGui::GetColorU32(ImGuiCol_Text), text);
         if (ImGui::TempInputIsActive(ImGui::GetItemID())) return;
 
@@ -2323,6 +2380,13 @@ private:
         dl->AddRect({a.x, y - half}, {b.x, y + half}, ImGui::GetColorU32(ImGuiCol_Border), half);
         const bool lit = ImGui::IsItemActive() || ImGui::IsItemHovered();
         dl->AddCircleFilled({x, y}, 7 * scale_, ImGui::GetColorU32(lit ? kText : kMauve));
+    }
+
+    // Whether the slider just drawn was double-clicked. Lets go of it, or it would follow the mouse again.
+    static bool sliderReset() {
+        if (!ImGui::IsItemActivated() || !ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) || ImGui::GetIO().KeyCtrl) return false;
+        ImGui::ClearActiveID();
+        return true;
     }
 
     // ImGui's checkbox with a smaller mark, as its own nearly touches the box.
@@ -2844,7 +2908,7 @@ private:
     char typed_[2][24] = {};  // start and end of the trim
     bool typing_[2] = {};
     int dragging_ = 0;  // 1 = playhead, 2 = start, 3 = end
-    bool resume_ = false;
+    bool resume_ = false, pressedInside_ = false;  // the second: the last press on the timeline was inside the bracket
     double draggedTo_ = -1, grabbed_ = 0;  // grabbed_: where the mouse has taken a handle, before limits
     float grabX_ = 0;
     std::string problem_, note_;
