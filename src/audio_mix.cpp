@@ -1,5 +1,6 @@
 #include "audio_mix.h"
 #include <algorithm>
+#include <optional>
 
 static void stopIf(const std::atomic<bool>* cancel) {
     if (cancel && *cancel) throw std::runtime_error("cancelled");
@@ -40,7 +41,43 @@ static void addTrack(const MixInput& t, int64_t start, std::vector<float> (&sum)
     receive();
 }
 
-MixedAudio mixAudio(const std::vector<MixInput>& in, int64_t bitrate, const std::atomic<bool>* cancel) {
+// Integrated loudness by ITU-R BS.1770, of 48 kHz stereo. Nothing if it is all silence or under 400 ms.
+static std::optional<double> loudness(const std::vector<float> (&sum)[2]) {
+    struct Biquad {
+        double b0, b1, b2, a1, a2, z1 = 0, z2 = 0;
+        double operator()(double x) {
+            const double y = b0 * x + z1;
+            z1 = b1 * x - a1 * y + z2;
+            z2 = b2 * x - a2 * y;
+            return y;
+        }
+    };
+    constexpr size_t kStep = 4800;  // 100 ms: blocks of 400 ms overlap by 75%
+    std::vector<double> steps(sum[0].size() / kStep);
+    for (const auto& s : sum) {
+        Biquad shelf{1.53512485958697, -2.69169618940638, 1.19839281085285, -1.69065929318241, 0.73248077421585};
+        Biquad highPass{1, -2, 1, -1.99004745483398, 0.99007225036621};
+        for (size_t i = 0; i < steps.size() * kStep; ++i) {
+            const double y = highPass(shelf(s[i]));
+            steps[i / kStep] += y * y / kStep;
+        }
+    }
+    std::vector<double> blocks;
+    for (size_t i = 3; i < steps.size(); ++i) blocks.push_back((steps[i - 3] + steps[i - 2] + steps[i - 1] + steps[i]) / 4);
+    const auto meanAbove = [&](double gate) {
+        double total = 0;
+        size_t n = 0;
+        for (const double b : blocks)
+            if (b > gate) total += b, ++n;
+        return n ? total / double(n) : 0;
+    };
+    const double silence = std::pow(10, (-70 + 0.691) / 10);
+    const double heard = meanAbove(silence);
+    if (heard <= 0) return {};
+    return -0.691 + 10 * std::log10(meanAbove(std::max(silence, heard / 10)));  // 10 dB below what is heard
+}
+
+MixedAudio mixAudio(const std::vector<MixInput>& in, int64_t bitrate, const std::atomic<bool>* cancel, bool normalize) {
     MixedAudio out;
     int64_t start = INT64_MAX, end = INT64_MIN;
     const AVCodecContext* best = nullptr;
@@ -68,6 +105,13 @@ MixedAudio mixAudio(const std::vector<MixInput>& in, int64_t bitrate, const std:
     std::vector<float> sum[2];
     for (auto& s : sum) s.resize(size_t(end - start));
     for (const auto& t : in) addTrack(t, start, sum, cancel);
+    if (normalize) {
+        if (const auto lufs = loudness(sum)) {
+            const float gain = float(std::pow(10, std::min(-16 - *lufs, 12.0) / 20));
+            for (auto& s : sum)
+                for (float& x : s) x *= gain;
+        }
+    }
 
     FfPtr<AVPacket> pkt(av_packet_alloc());
     if (!pkt) throw std::bad_alloc();

@@ -259,13 +259,14 @@ private:
 };
 
 // The unmuted tracks as one.
-ExportAudio oneTrack(const TrimJob& job, MediaFile& sound, double start, int64_t rate, const std::atomic<bool>& cancel) {
+ExportAudio oneTrack(const TrimJob& job, MediaFile& sound, double start, int64_t rate, const std::atomic<bool>& cancel,
+                     bool normalize = false) {
     ExportAudio audio = loadAudio(sound, wantedAudio(sound, job.muted), start, job.out, job.volume, &cancel);
     auto& tracks = audio.tracks;
     const AVCodecContext* only = tracks.size() == 1 ? tracks[0].in.codec : nullptr;
     // A lone track in some other format is copied as it is.
     if (tracks.size() > 1 || volumeChanged(job, sound) || (only && only->codec_id == AV_CODEC_ID_AAC && only->sample_rate == 48000 && only->ch_layout.nb_channels == 2)) {
-        MixedAudio mix = mixAudio(audio.copies(), rate, &cancel);
+        MixedAudio mix = mixAudio(audio.copies(), rate, &cancel, normalize);
         const std::string title = tracks.size() > 1 ? kMixTitle : tracks[0].title;
         tracks.clear();
         audio.codecs.push_back(std::move(mix.codec));
@@ -340,7 +341,7 @@ TrimResult exportSized(const TrimJob& job, int64_t limit, std::atomic<float>& pr
     video.run(1, plan->videoRate, stats, {}, {}, [&](float p) { progress = p * 0.3f; });
     const double start = video.start(), seconds = double(video.frames()) * plan->every / plan->fps;
 
-    ExportAudio audio = oneTrack(job, sound, start, plan->audioRate, cancel);
+    ExportAudio audio = oneTrack(job, sound, start, plan->audioRate, cancel, true);
     auto& tracks = audio.tracks;
     // What the video has to share the file with, the file's own tables included.
     int64_t rest = 6000 + video.frames() * 20;

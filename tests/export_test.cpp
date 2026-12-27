@@ -433,7 +433,9 @@ int wmain(int argc, wchar_t** argv) {
             printf("av1 %d, limit %lld: %dx%d, %lld bps, %d retries, target %lld to %lld\n", av1, limit, r.width, r.height, r.videoRate,
                    r.retries, r.firstTarget, r.lastTarget);
             CHECK(std::abs(*std::min_element(t.videoTimes.begin(), t.videoTimes.end())) < 0.001);
-            CHECK(std::abs(level(t.audio[0], 500, 0.35, 1.25) - 0.3) < 0.03 && std::abs(level(t.audio[0], 2000, 1.35, 2.25) - 0.3) < 0.03);
+            // Turned down from 0.3 to -16 LUFS, both tones alike.
+            const double low = level(t.audio[0], 500, 0.35, 1.25), high = level(t.audio[0], 2000, 1.35, 2.25);
+            CHECK(low > 0.12 && low < 0.2 && std::abs(high / low - 1) < 0.1);
             CHECK(level(t.audio[0], 500, 1.35, 2.25) < 0.01 && level(t.audio[0], 2000, 0.35, 1.25) < 0.01);
             CHECK(std::abs(firstPixel(to, 50, 50) - (50 + 50 + 81 * 3) % 256) < 12);  // frame 81 is the one at 2.7 s
         }
@@ -449,7 +451,7 @@ int wmain(int argc, wchar_t** argv) {
         CHECK(t.audio.size() == 1 && t.titles[0] == "Microphone" && level(t.audio[0], 500, 0.35, 1.25) < 0.01);
         exportSized({clip, to, 2.7, 5.5, {false, false}, false, {0.5f, 2}}, 400'000, progress, go);
         t = readAll(to);
-        CHECK(std::abs(level(t.audio.at(0), 500, 0.35, 1.25) - 0.15) < 0.03 && std::abs(level(t.audio.at(0), 2000, 1.35, 2.25) - 0.6) < 0.03);
+        CHECK(std::abs(level(t.audio.at(0), 2000, 1.35, 2.25) / level(t.audio.at(0), 500, 0.35, 1.25) - 4) < 0.4);  // the balance stays
         exportSized({clip, to, 2.7, 5.5, {true, true}, false}, 400'000, progress, go);
         CHECK(readAll(to).audio.empty());
         {  // for YouTube: scaled up, by the GPU where there is one

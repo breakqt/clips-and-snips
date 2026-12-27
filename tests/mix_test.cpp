@@ -1,5 +1,5 @@
 // Two AAC tracks mixed into one: both are heard, and at the right time.
-// Also the volume of a track, and its place on the clock around a pause.
+// Also the loudness of the mix, the volume of a track, and its place on the clock around a pause.
 #include "../src/audio_mix.h"
 #include "../src/audio_track.h"
 #include "../src/pause_clock.h"
@@ -27,8 +27,8 @@ static FfPtr<AVCodecContext> encoder(int64_t bitrate) {
     return c;
 }
 
-// A 0.1 s beep at `at` seconds after kFrom, `frames` AAC frames in all.
-static MixInput beep(AVCodecContext* c, double hz, double at, float level, int frames) {
+// A beep at `at` seconds after kFrom, `frames` AAC frames in all.
+static MixInput beep(AVCodecContext* c, double hz, double at, float level, int frames, double seconds = 0.1) {
     MixInput in{c, {}};
     FfPtr<AVPacket> p(av_packet_alloc());
     for (int k = 0; k <= frames; ++k) {
@@ -41,7 +41,7 @@ static MixInput beep(AVCodecContext* c, double hz, double at, float level, int f
         f->pts = kFrom + int64_t(k) * c->frame_size;
         for (int i = 0; i < c->frame_size; ++i) {
             const double t = double(int64_t(k) * c->frame_size + i) / kRate;
-            const float s = t >= at && t < at + 0.1 ? level * float(std::sin(6.283185307 * hz * t)) : 0.f;
+            const float s = t >= at && t < at + seconds ? level * float(std::sin(6.283185307 * hz * t)) : 0.f;
             for (int ch = 0; ch < 2; ++ch) reinterpret_cast<float*>(f->data[ch])[i] = s;
         }
         ffcheck(avcodec_send_frame(c, k < frames ? f.get() : nullptr), "send");
@@ -182,10 +182,39 @@ static void pausedTrack() {
     CHECK(double(want) / kRate >= length && double(want) / kRate < length + 0.1);
 }
 
+// A 1 kHz tone in both channels measures as many LUFS as its peak is dBFS, so -16 LUFS is a peak of 0.158.
+static void loudnessOfMix() {
+    const auto play = [](float peak, int frames, double seconds, bool normalize) {
+        auto c = encoder(192000);
+        std::vector<MixInput> in;
+        in.push_back(beep(c.get(), 1000, 0, peak, frames, seconds));
+        const auto m = mixAudio(in, 0, nullptr, normalize);
+        return decode(m.codec.get(), m.packets);
+    };
+    const auto peakOf = [&](float peak, int frames, double seconds, bool normalize = true) {
+        const double got = level(play(peak, frames, seconds, normalize), 1000, 0.05, std::min(seconds, frames * 1024. / kRate) - 0.05);
+        printf("tone of %.3f for %.1f s, normalize %d: %.4f\n", peak, seconds, normalize, got);
+        return got;
+    };
+    const double target = std::pow(10, -16 / 20.), most = std::pow(10, 12 / 20.);
+    const auto close = [](double a, double b) { return std::abs(a / b - 1) < 0.03; };
+    CHECK(close(peakOf(0.08f, 150, 9), target));        // quiet: up
+    CHECK(close(peakOf(0.7f, 150, 9), target));         // loud: down
+    CHECK(close(peakOf(0.01f, 150, 9), 0.01 * most));   // very quiet: up by 12 dB and no more
+    CHECK(close(peakOf(0.08f, 400, 3), target));        // the silence after it doesn't count
+    CHECK(close(peakOf(0.08f, 14, 9), 0.08));           // under 400 ms: as it is
+    CHECK(close(peakOf(0.08f, 150, 9, false), 0.08));   // not asked for
+    float silent = 0;
+    const auto s = play(0, 150, 9, true);
+    for (const float x : s) silent = std::max(silent, std::abs(x));
+    CHECK(!s.empty() && silent == 0);
+}
+
 int main() {
     winrt::init_apartment();
     volume();
     pauses();
+    loudnessOfMix();
     pausedTrack();
     auto game = encoder(192000), mic = encoder(128000);
     std::vector<MixInput> in;
