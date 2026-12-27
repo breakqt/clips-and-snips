@@ -212,6 +212,11 @@ Config ConfigFile::update(const std::function<void(Config&)>& edit) {
         return c;
     }
     writeFile(path_, text);
+    // Two quick saves can get the same time, and then the other copy would miss the second.
+    if (exists && time() <= before) {
+        std::error_code ec;
+        std::filesystem::last_write_time(path_, before + std::filesystem::file_time_type::duration(1), ec);
+    }
     seen_ = time();
     return c;
 }

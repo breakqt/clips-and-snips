@@ -79,6 +79,15 @@ static void configFile(const fs::path& tmp) {
     CHECK(c.bufferSeconds == 90 && c.audio == L"game" && !c.saveSound && c.apps.size() == 1 && !tray.changed());
     CHECK(window.load().json() == c.json());
 
+    // Saves in quick succession, which can fall on the same clock tick, are all noticed.
+    int missed = 0;
+    for (int i = 0; i < 200; ++i) {
+        tray.update([&](Config& n) { n.bufferSeconds = 60 + i % 2; });
+        missed += !window.changed();
+        window.load();
+    }
+    CHECK(missed == 0);
+
     // Nothing to change: a file laid out by hand stays as it is.
     const std::string byHand = "{\"saveSound\": false}";
     writeFile(tray.path(), byHand);
