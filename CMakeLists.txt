@@ -81,7 +81,7 @@ add_library(imgui STATIC
 target_compile_definitions(imgui PUBLIC UNICODE _UNICODE IMGUI_DISABLE_OBSOLETE_FUNCTIONS IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
 target_include_directories(imgui SYSTEM PUBLIC "${IMGUI_DIR}")
 
-add_executable(ClipsAndSnips WIN32 src/tray.cpp src/crash_dump.cpp src/chime.cpp src/browser_ui.cpp src/player.cpp src/thumbnails.cpp src/app.rc)
+add_executable(ClipsAndSnips WIN32 src/tray.cpp src/crash_dump.cpp src/chime.cpp src/browser_ui.cpp src/browser_ui_helpers.cpp src/player.cpp src/thumbnails.cpp src/app.rc)
 target_link_libraries(ClipsAndSnips PRIVATE core imgui gdi32 comctl32 winmm d3dcompiler delayimp)
 # Only the browser compiles shaders; the recorder shouldn't carry the compiler.
 target_link_options(ClipsAndSnips PRIVATE /DELAYLOAD:d3dcompiler_47.dll)
@@ -156,6 +156,11 @@ add_test(NAME export COMMAND export_test)
 add_executable(encoder_test tests/encoder_test.cpp)
 target_link_libraries(encoder_test PRIVATE core)
 add_test(NAME encoder COMMAND encoder_test)
+add_executable(ui_helpers_test tests/ui_helpers_test.cpp src/browser_ui_helpers.cpp)
+target_link_libraries(ui_helpers_test PRIVATE core)
+foreach(part titles times storage tracks memory merge)
+  add_test(NAME ui_${part} COMMAND ui_helpers_test ${part})
+endforeach()
 # Fails only if this PC can't record or export; warnings pass.
 add_test(NAME hardware COMMAND ClipsAndSnips-cli --hw-test)
 add_executable(player_test EXCLUDE_FROM_ALL tests/player_test.cpp src/player.cpp)

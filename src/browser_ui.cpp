@@ -1,4 +1,5 @@
 #include "browser_ui.h"
+#include "browser_ui_helpers.h"
 #include "app_icon.h"
 #include "audio_mix.h"
 #include "audio_wasapi.h"
@@ -25,7 +26,6 @@
 #include <backends/imgui_impl_dx11.h>
 #include <backends/imgui_impl_win32.h>
 #include <optional>
-#include <regex>
 #include <set>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -95,50 +95,6 @@ struct Item {
     bool exported = false;  // in the folder for exports
 };
 
-static std::string clock(double t, bool fraction = true) {
-    char buf[32];
-    if (fraction) {
-        const int64_t tenths = std::llround(std::max(t, 0.0) * 10);
-        snprintf(buf, sizeof buf, "%lld:%02lld.%lld", tenths / 600, tenths / 10 % 60, tenths % 10);
-    } else {
-        const int64_t s = std::llround(std::max(t, 0.0));
-        snprintf(buf, sizeof buf, "%lld:%02lld", s / 60, s % 60);
-    }
-    return buf;
-}
-
-static std::string gigabytes(int64_t bytes) {
-    char buf[32];
-    snprintf(buf, sizeof buf, "%.1f GB", double(bytes) / (1024.0 * 1024 * 1024));
-    return buf;
-}
-
-static std::string megabytes(int64_t bytes) {
-    char buf[32];
-    snprintf(buf, sizeof buf, bytes < 10'000'000 ? "%.1f MB" : "%.0f MB", double(bytes) / 1e6);
-    return buf;
-}
-
-// To the thousandth, for the ends of the trim.
-static std::string timestamp(double t) {
-    char buf[32];
-    const int64_t ms = std::llround(std::max(t, 0.0) * 1000);
-    snprintf(buf, sizeof buf, "%lld:%02lld.%03lld", ms / 60000, ms / 1000 % 60, ms % 1000);
-    return buf;
-}
-
-// Such as "2026-07-04 4:05 PM", for display only. The day is always the first 10 characters.
-static std::string localTime(fs::file_time_type time) {
-    const auto ticks = uint64_t(time.time_since_epoch().count());  // the same as a FILETIME's
-    const FILETIME f{DWORD(ticks), DWORD(ticks >> 32)};
-    SYSTEMTIME utc, t;
-    if (!FileTimeToSystemTime(&f, &utc) || !SystemTimeToTzSpecificLocalTime(nullptr, &utc, &t)) return "";
-    char buf[32];
-    snprintf(buf, sizeof buf, "%04d-%02d-%02d %d:%02d %s", t.wYear, t.wMonth, t.wDay, t.wHour % 12 ? t.wHour % 12 : 12, t.wMinute,
-             t.wHour < 12 ? "AM" : "PM");
-    return buf;
-}
-
 // Today, Yesterday or the date in full, of a day as in localTime().
 static std::string dayName(const std::string& day) {
     SYSTEMTIME t{};
@@ -177,16 +133,6 @@ static std::string encodeDetails(const TrimResult& r) {
         text += buf;
     } else text += "  \xC2\xB7  no retries";
     return text;
-}
-
-// The game of a clip that still has the name it was saved with, or else the name as it is.
-// An export's name goes on after that of its clip.
-static std::string titleOf(const std::wstring& stem, const std::wstring& game, bool exported) {
-    static const std::wregex saved(LR"(^(.+) \d{4}-\d\d-\d\d \d\d-\d\d-\d\d(?: \(\d+\))?( .+)?$)");
-    std::wsmatch m;
-    if (!std::regex_match(stem, m, saved) || (m[2].matched && !exported)) return utf8(stem);
-    // A file name can't have all that a game's name can.
-    return utf8(m[1] == ClipLibrary::folderName(game) ? game : m[1].str() + m[2].str());
 }
 
 // Puts the file itself on the clipboard, as Explorer's Copy does.
@@ -325,14 +271,6 @@ static fs::path recorderFolder(const ConfigFile& file, const Config& cfg) {
     const fs::path videos = ClipLibrary::defaultFolder();
     fs::create_directories(videos);
     return videos;
-}
-
-static std::string shortened(std::wstring s, size_t max) {
-    if (s.size() > max) {
-        s.resize(IS_HIGH_SURROGATE(s[max - 2]) ? max - 2 : max - 1);
-        s += L'\x2026';
-    }
-    return utf8(s);
 }
 
 static int64_t exportLimit(const Config& cfg) { return std::llround(cfg.exportLimitMB * 1e6); }
@@ -712,7 +650,7 @@ private:
             i.starred = i.indexed && c->second->starred;
             const fs::path rel(i.file);
             i.group = i.indexed ? utf8(c->second->game) : rel.has_parent_path() ? utf8(*rel.begin()) : "Other files";
-            i.exported = !i.indexed && lower(*rel.begin()) == L"exports";
+            i.exported = isExport(rel, i.indexed);
             i.title = titleOf(it->path().stem(), wide(i.group), i.exported);
             i.bytes = bytes;
             i.info = megabytes(bytes);
@@ -1400,9 +1338,9 @@ private:
         if (hit(ImGuiKey_Home)) jump(in_);
         if (hit(ImGuiKey_End)) jump(lastKept());
         // Not while a handle is dragged, which would move it right back.
-        if (!dragging_ && hit(ImGuiKey_I)) in_ = std::clamp(from, 0.0, std::max(0.0, out_ - player_->frameTime()));
+        if (!dragging_ && hit(ImGuiKey_I)) in_ = clampIn(from, out_, player_->frameTime());
         if (!dragging_ && hit(ImGuiKey_O)) {  // the picture that shows is the last one kept
-            out_ = std::clamp(to, std::min(in_ + player_->frameTime(), player_->duration()), player_->duration());
+            out_ = clampOut(to, in_, player_->frameTime(), player_->duration());
             retarget();
         }
         if (hit(ImGuiKey_S)) toggleStar(selected_);
@@ -2009,7 +1947,7 @@ private:
             ImGui::SetItemTooltip("%s", problem.c_str());
         }
 
-        const bool merging = marked_.size() > 1;
+        const bool merging = canMerge(marked_.size());
         if (asList_ && !list.empty()) drawListHeader();
         const float space = ImGui::GetStyle().ItemSpacing.y, status = std::floor(ImGui::GetTextLineHeight() + 8 * scale_);
         const float below = status + space + (merging ? mergeHeight() + space : 0);
@@ -2068,15 +2006,10 @@ private:
         const float all = ImGui::GetContentRegionAvail().x, y = at.y + height - ImGui::GetTextLineHeight();
         ImGui::GetWindowDrawList()->AddLine(at, {at.x + all, at.y}, kHairline);
         // Apart, as only the recorder's own clips count towards the storage limit in Settings.
-        size_t clips = 0;
-        int64_t bytes = 0, others = 0;
-        for (const auto& i : items_) {
-            clips += i.indexed;
-            (i.indexed ? bytes : others) += i.bytes;
-        }
+        StorageSplit split;
+        for (const auto& i : items_) split.add(i.indexed, i.exported, i.bytes);
         std::string right = marked_.empty() ? "" : std::to_string(marked_.size()) + " selected  \xC2\xB7  ";
-        right += std::to_string(clips) + " clips, " + gigabytes(bytes);
-        if (clips < items_.size()) right += "  \xC2\xB7  " + std::to_string(items_.size() - clips) + " exports and other files, " + gigabytes(others);
+        right += split.text();
         const float x = at.x + all - ImGui::CalcTextSize(right.c_str()).x;
         std::string keys;
         for (const char c : utf8(cfg_.hotkey)) keys += c == '+' ? " + " : std::string(1, c);
@@ -2366,13 +2299,9 @@ private:
         std::map<std::wstring, const Item*> items;
         for (const auto& i : items_)
             if (marked_.contains(i.file)) items[i.file] = &i;
-        double seconds = 0;
-        bool timed = true;
-        for (const auto& [file, i] : items) {
-            const auto length = lengthOf(*i);
-            timed = timed && length;
-            seconds += length.value_or(0);
-        }
+        std::vector<MergePart> parts;
+        for (const auto& [file, i] : items) parts.push_back({lengthOf(*i), i->bytes});
+        const std::string summary = mergeSummary(parts);
         const Marks m = marks();
 
         ImGui::PushStyleColor(ImGuiCol_ChildBg, kPanel);
@@ -2385,7 +2314,7 @@ private:
 
         ImGui::SameLine(0, gap);
         ImGui::BeginGroup();
-        ImGui::Text("%d clips  \xC2\xB7  %s  \xC2\xB7  %s", int(marked_.size()), timed ? clock(seconds, false).c_str() : "\xE2\x80\xA6", megabytes(m.bytes).c_str());
+        ImGui::TextUnformatted(summary.c_str());
         // Nothing in the app can join clips yet, so this only shows where that goes.
         ImGui::BeginDisabled();
         primaryButton("Merge into one clip", {actions, 0});
@@ -2439,11 +2368,7 @@ private:
             if (length) dl->AddText({right, y}, kMauve, clock(*length, false).c_str());
             ImGui::PopID();
         }
-        if (from != to) {
-            const std::wstring file = order_[from];
-            order_.erase(order_.begin() + ptrdiff_t(from));
-            order_.insert(order_.begin() + ptrdiff_t(to), file);
-        }
+        if (from != to) moveClip(order_, from, to);
     }
 
     // ---- drawing the editor
@@ -2719,11 +2644,6 @@ private:
         const float gap = ImGui::GetStyle().ItemSpacing.x;
         return (iconWidth() + gap) * 3 + ImGui::CalcTextSize((clock(player_->duration()) + " / " + clock(player_->duration())).c_str()).x + gap;
     }
-    static std::string tenths(double seconds) {
-        char buf[32];
-        snprintf(buf, sizeof buf, "%.1fs", seconds);
-        return buf;
-    }
     float trimButtonsWidth() const {
         const ImGuiStyle& s = ImGui::GetStyle();
         return ImGui::CalcTextSize("Reset trim").x + ImGui::CalcTextSize("?").x + s.FramePadding.x * 2 + s.ItemSpacing.x;
@@ -2788,15 +2708,14 @@ private:
     // How long the trim is and what to do about it, at the right. While a handle is dragged, also where it starts and ends.
     void drawTrim() {
         const float space = 5 * scale_, gap = 14 * scale_, room = ImGui::GetContentRegionAvail().x - trimButtonsWidth();
-        using Parts = std::vector<std::pair<const char*, std::string>>;
-        const auto width = [&](const Parts& parts) {
+        const auto width = [&](const TrimParts& parts) {
             float w = 0;
             for (const auto& [name, value] : parts) w += ImGui::CalcTextSize(name).x + space + ImGui::CalcTextSize(value.c_str()).x + gap;
             return w;
         };
-        Parts parts{{"Trim:", tenths(out_ - in_)}};
+        TrimParts parts = trimParts(in_, out_, false);
         if (dragging_ > 1)
-            if (const Parts all{{"In", timestamp(in_)}, {"Out", timestamp(out_)}, {"Length", timestamp(out_ - in_)}}; width(all) <= room) parts = all;
+            if (const TrimParts all = trimParts(in_, out_, true); width(all) <= room) parts = all;
         const float wide = width(parts);
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::floor(std::max(0.f, room - wide)));
         const ImVec2 at = ImGui::GetCursorScreenPos();
@@ -2966,52 +2885,22 @@ private:
         for (size_t i = 0; i < tracks.size(); ++i) tracks[i].muted = solo_ < 0 ? soloWas_[i] : i != track;
     }
 
-    // The rows below the filmstrip. Mix is the preview as a whole; the others are the clip's own tracks.
-    static constexpr int kMix = -1, kNone = -2;  // the second: not in this clip, and never in rows()
-    struct Row {
-        std::string name;
-        int track;
-    };
-    std::vector<Row> rows() const {
-        std::vector<Row> out{{"Mix", kMix}, {"Game", kNone}, {"Discord", kNone}, {"Mic", kNone}};
-        std::vector<int> rest;
-        for (int i = 0; player_ && i < int(player_->tracks().size()); ++i) {
-            const std::string& title = player_->tracks()[size_t(i)].title;
-            const size_t slot = title == "Game" ? 1 : title == "Discord" ? 2 : title == "Microphone" ? 3 : 0;
-            if (slot && out[slot].track == kNone) out[slot].track = i;
-            else rest.push_back(i);
-        }
-        // Others keep their names: the PC's whole sound, or whatever a file from elsewhere has.
-        for (const int i : rest) {
-            const std::string& title = player_->tracks()[size_t(i)].title;
-            const Row row{title == "System audio" ? "System" : title == kMixTitle ? "Game+Mic" : shortened(wide(title), 24), i};
-            const auto free = std::find_if(out.begin(), out.end(), [](const Row& r) { return r.track == kNone; });
-            if (free != out.end()) *free = row;
-            else out.push_back(row);
-        }
-        std::erase_if(out, [](const Row& r) { return r.track == kNone; });
-        return out;
-    }
-
-    // Which of the usual tracks the clip lacks. Empty if none, or if they may be mixed into one.
-    std::string missingTracks() const {
-        const auto& tracks = player_->tracks();
-        if (tracks.empty()) return "No sound in this clip";
-        const auto has = [&](const char* title) { return std::any_of(tracks.begin(), tracks.end(), [&](const auto& t) { return t.title == title; }); };
-        if (has(kMixTitle)) return "";
-        const bool discord = has("Discord"), mic = has("Microphone");
-        return discord && mic ? "" : discord ? "No Mic track" : mic ? "No Discord track" : "No Discord or Mic track";
+    std::vector<std::string> trackTitles() const {
+        std::vector<std::string> titles;
+        if (player_)
+            for (const auto& t : player_->tracks()) titles.push_back(t.title);
+        return titles;
     }
 
     // Room for the longest name in the column before the timeline.
-    float trackNameWidth(const std::vector<Row>& rows) const {
+    float trackNameWidth(const std::vector<TrackRow>& rows) const {
         float widest = 0;
-        for (const Row& r : rows) widest = std::max(widest, ImGui::CalcTextSize(r.name.c_str()).x);
+        for (const TrackRow& r : rows) widest = std::max(widest, ImGui::CalcTextSize(r.name.c_str()).x);
         return std::floor(std::clamp(widest + 12 * scale_, kTrackName * scale_, 200 * scale_));
     }
 
     // Mute, solo, volume and meter of a row, in the column before the timeline.
-    void drawTrackControls(const Row& r, float left, float name, float width, float top, float height) {
+    void drawTrackControls(const TrackRow& r, float left, float name, float width, float top, float height) {
         auto& tracks = player_->tracks();
         const bool mix = r.track == kMix;
         const size_t track = size_t(std::max(r.track, 0));
@@ -3171,11 +3060,11 @@ private:
     static constexpr float kTrackName = 62;  // before a row's controls, at least
 
     static float rowHeight(size_t rows) { return rows <= 5 ? 36 : std::max(18.f, 180.f / float(rows)); }
-    float waveHeight() const { return std::floor(rowHeight(rows().size()) * scale_); }
+    float waveHeight() const { return std::floor(rowHeight(trackRows(trackTitles()).size()) * scale_); }
 
     // The ruler, the filmstrip and the sound.
     float rowsHeight() const {
-        return std::floor(18 * scale_) + std::floor(46 * scale_) + float(rows().size()) * (std::floor(3 * scale_) + waveHeight());
+        return std::floor(18 * scale_) + std::floor(46 * scale_) + float(trackRows(trackTitles()).size()) * (std::floor(3 * scale_) + waveHeight());
     }
 
     float timelineHeight() const {
@@ -3194,7 +3083,7 @@ private:
 
     void drawTimeline() {
         const float w = ImGui::GetContentRegionAvail().x, h = rowsHeight();
-        const auto sound = rows();
+        const auto sound = trackRows(trackTitles());
         const float name = trackNameWidth(sound);
         // The column of names and controls. A longer name widens it, so that the sliders keep their size.
         const float names = std::floor(std::clamp(w * 0.22f, 270 * scale_, 320 * scale_) + name - kTrackName * scale_);
@@ -3255,8 +3144,8 @@ private:
                 grabbed_ += double(mouse - grabX_) / span * viewLength_ * (io.KeyShift ? 0.1 : 1);
                 grabX_ = mouse;
                 const double t = std::clamp(grabbed_, std::min(viewFrom_, end), std::max(viewFrom_ + viewLength_, end));
-                if (dragging_ == 2) in_ = std::clamp(t, 0.0, std::max(0.0, out_ - frame));
-                else out_ = std::clamp(t, std::min(in_ + frame, length), length);
+                if (dragging_ == 2) in_ = clampIn(t, out_, frame);
+                else out_ = clampOut(t, in_, frame, length);
             }
             // The playhead goes along, which also keeps it inside the trim.
             if (end != draggedTo_) {
@@ -3283,7 +3172,7 @@ private:
         drawFilm(x0, span, film, waves);
         player_->updatePeaks();
         float top = waves + gap;
-        for (const Row& r : sound) {
+        for (const TrackRow& r : sound) {
             const bool off = r.track >= 0 && player_->tracks()[size_t(r.track)].muted;
             dl->AddRectFilled({x0, top}, {x1, top + wave}, off ? faded(kPanel, 110) : kPanel);
             drawWave(r, x0, span, top, wave);
@@ -3323,14 +3212,14 @@ private:
         }
         top = waves + gap;
         const float column = names - std::floor(14 * scale_);
-        for (const Row& r : sound) {
+        for (const TrackRow& r : sound) {
             drawTrackControls(r, at.x, name, column, top, wave);
             top += wave + gap;
         }
         drawZoom(at.x, column, film, waves - film);
         const float under = bottom + ImGui::GetStyle().ItemSpacing.y;
         // Next to the bar, so that it takes no height of its own.
-        if (const std::string missing = missingTracks(); !missing.empty()) {
+        if (const std::string missing = missingTracks(trackTitles()); !missing.empty()) {
             const float size = ImGui::GetFontSize() * 0.78f;
             dl->AddText(ImGui::GetFont(), size, {at.x, std::floor(under + 4 * scale_ - size / 2)}, faded(kMauve, 170), missing.c_str());
         }
@@ -3380,7 +3269,7 @@ private:
     }
 
     // Mix draws all that is heard, as loud together as they are at most.
-    void drawWave(const Row& r, float x0, float span, float top, float height) const {
+    void drawWave(const TrackRow& r, float x0, float span, float top, float height) const {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const float mid = top + height / 2;
         std::vector<std::pair<const std::vector<uint8_t>*, float>> parts;  // peaks and volume
@@ -3812,7 +3701,7 @@ private:
     double videoRate() const {
         if (bitrate_ > 0) return bitrate_ * 1e6;
         const RecorderState now = recorder_.value_or(RecorderState());
-        if (now.bufferSize && now.bufferKeep > 0) return double(now.bufferSize) / (now.bufferKeep + 3) * 8 / 1.4;  // as in ringSizeFor()
+        if (now.bufferSize && now.bufferKeep > 0) return rateOfBuffer(int64_t(now.bufferSize), now.bufferKeep);
         // As the encoder picks it, for a game as large as the screen.
         const double pixels = double(GetSystemMetrics(SM_CXSCREEN)) * GetSystemMetrics(SM_CYSCREEN);
         return (cfg_.recordCodec == L"av1" ? kAv1Rate : 1) * 30e6 * std::pow(pixels / (1920.0 * 1080.0), 0.75) * cfg_.fps / 60.0;
@@ -3827,27 +3716,10 @@ private:
         if (ImGui::IsItemDeactivatedAfterEdit() && seconds_ != cfg_.bufferSeconds) change([&](Config& c) { c.bufferSeconds = seconds_; });
 
         if (!bitrateHeld_) bitrate_ = cfg_.bitrateMbps;
-        const size_t limit = ringLimit();
-        const double gb = double(limit) / (1 << 30), rate = videoRate();
-        char text[128];
-        try {
-            const RingSize ring = ringSizeFor(int64_t(rate), seconds_, limit);
-            const double size = double(ring.bytes);
-            snprintf(text, sizeof text, size < (1 << 30) ? "About %.0f MB of RAM at %.0f Mbps, while a game is recorded." : "About %.1f GB of RAM at %.0f Mbps, while a game is recorded.",
-                     size / (size < (1 << 30) ? 1 << 20 : 1 << 30), rate / 1e6);
-            hint(text);
-            if (ring.keep < seconds_) {
-                snprintf(text, sizeof text, "Only %d s fit in %.1f GB at this bitrate. Lower it for longer clips.", ring.keep, gb);
-                warning(text);
-            }
-        } catch (const std::exception&) {
-            snprintf(text, sizeof text, "Not even 5 s fit in %.1f GB at this bitrate. Lower it.", gb);
-            warning(text);
-        }
-        if (seconds_ > 300) {
-            snprintf(text, sizeof text, "A long replay can reserve up to %.1f GB of RAM, which the game then can't use.", gb);
-            hint(text);
-        }
+        const ReplayMemory memory = replayMemory(videoRate(), seconds_, ringLimit());
+        if (!memory.about.empty()) hint(memory.about.c_str());
+        if (!memory.warning.empty()) warning(memory.warning);
+        if (!memory.notice.empty()) hint(memory.notice.c_str());
     }
 
     // How loud a track is, from -60 dB to full scale; nothing = not being recorded.
