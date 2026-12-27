@@ -584,7 +584,7 @@ private:
         close();
         tab_ = tab == Tab::Editor ? Tab::Library : tab;
         problem_.clear();
-        exported_.clear();
+        clearResult();
         note_.clear();
         marked_.clear();
         anchor_.clear();
@@ -658,7 +658,7 @@ private:
     void open(const std::wstring& file) {
         close();
         problem_.clear();
-        exported_.clear();
+        clearResult();
         note_.clear();
         selected_ = file;
         tab_ = Tab::Editor;
@@ -751,7 +751,7 @@ private:
                 }
             }
             if (why.empty()) {
-                if (exported_ == path) exported_.clear();
+                if (exported_ == path) clearResult();
                 continue;
             }
             if (!kept++) failed = why;
@@ -1172,8 +1172,8 @@ private:
     void saveAs(Preset preset) {
         if (!player_ || exporting_) return;
         const auto failed = [&](const std::string& why) {
-            exported_.clear();
-            problem_ = "Export failed: " + why;
+            clearResult();
+            exportFailed_ = "Export failed: " + why;
         };
         try {
             const fs::path usual = exportPath(preset);
@@ -1203,6 +1203,12 @@ private:
         }
     }
 
+    void clearResult() {
+        exported_.clear();
+        exportFailed_.clear();
+        exportSaid_.clear();
+    }
+
     // to: empty = the usual folder and name.
     void startExport(Preset preset, const fs::path& to = {}) {
         if (exporting_) return;
@@ -1217,7 +1223,7 @@ private:
             job.volume.push_back(t.volume);
         }
         problem_.clear();
-        exported_.clear();
+        clearResult();
         note_.clear();
         progress_ = 0;
         exportError_.clear();
@@ -1247,7 +1253,7 @@ private:
         } catch (const std::exception& e) {
             exporting_ = false;
             normalPriority();
-            problem_ = "Export failed: " + std::string(e.what());
+            exportFailed_ = "Export failed: " + std::string(e.what());
         }
     }
 
@@ -1256,10 +1262,12 @@ private:
         exportThread_.join();
         exporting_ = false;
         normalPriority();
-        // Another clip may be open by now. Copy and Open folder are only for the open clip's own export.
+        // Another clip may be open by now. The result in the right panel is only for the open clip's own export.
         const bool own = selected_ == exportFrom_;
         if (!exportError_.empty()) {
-            if (!cancel_) problem_ = "Export " + (own ? "" : "of " + utf8(fs::path(exportFrom_).stem()) + " ") + "failed: " + exportError_;
+            if (cancel_) return;
+            if (own) exportFailed_ = "Export failed: " + exportError_;
+            else problem_ = "Export of " + utf8(fs::path(exportFrom_).stem()) + " failed: " + exportError_;
         } else if (own) exported_ = exportTo_;
         else note_ = "Exported " + utf8(exportTo_.filename());
     }
@@ -1591,10 +1599,11 @@ private:
             ImGui::SameLine(0, 24 * scale_);
             drawMarkBar(list);
         }
-        if (!problem_.empty()) {
+        // The open clip's export can fail while the library shows.
+        if (const std::string& problem = problem_.empty() ? exportFailed_ : problem_; !problem.empty()) {
             ImGui::SameLine();
-            ImGui::TextColored(ImColor(kProblem), "%s", problem_.c_str());
-            ImGui::SetItemTooltip("%s", problem_.c_str());
+            ImGui::TextColored(ImColor(kProblem), "%s", problem.c_str());
+            ImGui::SetItemTooltip("%s", problem.c_str());
         }
 
         if (list.empty()) {
@@ -2132,7 +2141,7 @@ private:
         ImGui::Dummy(size);
     }
 
-    // One line about the last export, or whatever else went wrong.
+    // The export that runs, or a message. How the open clip's export went shows in the right panel.
     void drawExportStatus() {
         if (exporting_) {
             const float cancelWidth = ImGui::CalcTextSize("Cancel").x + ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetStyle().ItemSpacing.x;
@@ -2141,12 +2150,6 @@ private:
             ImGui::PopStyleColor();
             ImGui::SameLine();
             if (ImGui::Button("Cancel")) cancel_ = true;
-        } else if (problem_.empty() && !exported_.empty()) {
-            // The note goes first so it is never cut off.
-            const std::string text = (note_.empty() ? "" : note_ + "  \xC2\xB7  ") + clock(result_.seconds) + "  \xC2\xB7  " + megabytes(result_.bytes) +
-                                     "  \xC2\xB7  " + utf8(exported_.filename());
-            ImGui::TextUnformatted(text.c_str());
-            ImGui::SetItemTooltip("%s", exportDetails().c_str());
         } else {
             drawMessage();
         }
@@ -2154,27 +2157,28 @@ private:
 
     std::string exportDetails() const { return utf8(exported_.native()) + (exportingAs_ != Preset::Original ? "\n" + encodeDetails(result_) : ""); }
 
-    // What to do with the open clip's last export.
-    void drawExported() {
+    // How the open clip's last export went, and what to do with the file.
+    void drawResult() {
+        if (!exportFailed_.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, kProblem);
+            ImGui::TextWrapped("%s", exportFailed_.c_str());
+            ImGui::PopStyleColor();
+            return;
+        }
         if (exported_.empty()) return;
-        const auto say = [this](const char* text) {
-            problem_.clear();  // it would hide the note
-            note_ = text;
-        };
-        if (ImGui::Button("Copy file")) say(copyFile(wnd_, exported_) ? "Copied, ready to paste" : "The clipboard is in use, try again");
-        ImGui::SameLine();
-        if (ImGui::Button("Open folder") && !showInFolder(exported_)) say("The folder can't be opened");
-        ImGui::SameLine();
-        const float room = ImGui::GetContentRegionAvail().x;
-        if (room < 40 * scale_) return ImGui::NewLine();
+        const float all = ImGui::GetContentRegionAvail().x, gap = ImGui::GetStyle().ItemSpacing.x, half = std::floor((all - gap) / 2);
+        const std::string summary = exportSaid_.empty() ? "Saved \xC2\xB7 " + clock(result_.seconds) + " \xC2\xB7 " + megabytes(result_.bytes) : exportSaid_;
+        ImGui::TextDisabled("%s", summary.c_str());
+
         const std::string name = utf8(exported_.filename());
-        const ImVec2 at = ImGui::GetCursorScreenPos(), size{room, ImGui::GetFrameHeight()};
+        const ImVec2 at = ImGui::GetCursorScreenPos(), size{all, ImGui::GetTextLineHeight()};
         ImGui::Dummy(size);
         ImGui::SetItemTooltip("%s", exportDetails().c_str());
-        ImGui::PushStyleColor(ImGuiCol_Text, kTaupe);
-        ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), {at.x, at.y + ImGui::GetStyle().FramePadding.y}, {at.x + size.x, at.y + size.y},
-                                  at.x + size.x, name.c_str(), nullptr, nullptr);
-        ImGui::PopStyleColor();
+        ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), at, {at.x + size.x, at.y + size.y}, at.x + size.x, name.c_str(), nullptr, nullptr);
+
+        if (ImGui::Button("Copy file", {half, 0})) exportSaid_ = copyFile(wnd_, exported_) ? "Copied, ready to paste" : "The clipboard is in use, try again";
+        ImGui::SameLine();
+        if (ImGui::Button("Open folder", {all - gap - half, 0})) exportSaid_ = showInFolder(exported_) ? "" : "The folder can't be opened";
     }
 
     void drawMessage() {
@@ -2255,8 +2259,8 @@ private:
         ImGui::BeginDisabled(exporting_);
         if (brownButton("Export", {all, std::floor(ImGui::GetFrameHeight() * 1.2f)})) startExport(preset_);
         if (ImGui::Button("Save as\xE2\x80\xA6", {all, 0})) later_ = [this] { saveAs(preset_); };
-        drawExported();
         ImGui::EndDisabled();
+        drawResult();
     }
 
     // ---- the timeline
@@ -3151,7 +3155,10 @@ private:
     TrimResult result_;        // these two belong to the export until exportDone_
     std::string exportError_;
     std::wstring exportFrom_;  // the clip being exported, as in selected_
-    fs::path exportTo_, exported_;
+    fs::path exportTo_;
+    // The result in the right panel, for the open clip only: the file or why there is none, and what a button there said.
+    fs::path exported_;
+    std::string exportFailed_, exportSaid_;
 };
 
 int runBrowser(HINSTANCE inst, int show, const wchar_t* folder) {
