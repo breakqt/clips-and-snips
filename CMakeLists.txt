@@ -6,6 +6,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 # Static CRT: the portable folder needs no VC++ redistributable.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+# /Zi: crash dumps need the PDB of the same build to show functions and lines.
+set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT ProgramDatabase)
 
 set(FFMPEG_DIR "${CMAKE_SOURCE_DIR}/third_party/ffmpeg" CACHE PATH "FFmpeg shared dev build")
 if(NOT EXISTS "${FFMPEG_DIR}/include/libavcodec/avcodec.h")
@@ -83,6 +85,8 @@ add_executable(ClipsAndSnips WIN32 src/tray.cpp src/crash_dump.cpp src/chime.cpp
 target_link_libraries(ClipsAndSnips PRIVATE core imgui gdi32 comctl32 winmm d3dcompiler delayimp)
 # Only the browser compiles shaders; the recorder shouldn't carry the compiler.
 target_link_options(ClipsAndSnips PRIVATE /DELAYLOAD:d3dcompiler_47.dll)
+# Writes ClipsAndSnips.pdb next to the exe. The portable zip leaves it out.
+target_link_options(ClipsAndSnips PRIVATE $<$<CONFIG:Release>:/DEBUG> $<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
 
 # The same recorder on a command line, for tests and diagnosis.
 add_executable(ClipsAndSnips-cli src/main.cpp)

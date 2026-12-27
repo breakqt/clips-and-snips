@@ -1,8 +1,13 @@
 #include "crash_dump.h"
 #include <windows.h>
 #include <dbghelp.h>
+#include <csignal>
 
 #pragma comment(lib, "dbghelp.lib")
+
+// From the C++ runtime, which has no public header for them: the exception this thread is handling.
+extern "C" void** __cdecl __current_exception();
+extern "C" void** __cdecl __current_exception_context();
 
 // Filled in at startup: the handler must not need the heap.
 static wchar_t logPath[MAX_PATH * 4], dumpPath[MAX_PATH * 4];
@@ -47,6 +52,22 @@ static LONG WINAPI onCrash(EXCEPTION_POINTERS* e) {
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
+// An uncaught C++ exception on a worker thread ends in std::terminate, then abort(), and never reaches
+// onCrash. std::set_terminate only covers the thread that calls it; this signal covers all of them.
+static void onAbort(int) {
+    signal(SIGABRT, onAbort);  // the runtime removed it, and another thread may abort during the dump
+    CONTEXT here;
+    RtlCaptureContext(&here);
+    EXCEPTION_RECORD plain{};  // for an abort() without an exception
+    plain.ExceptionCode = DWORD(STATUS_FATAL_APP_EXIT);
+    plain.ExceptionFlags = EXCEPTION_NONCONTINUABLE;
+    plain.ExceptionAddress = reinterpret_cast<void*>(here.Rip);
+    EXCEPTION_POINTERS e{static_cast<EXCEPTION_RECORD*>(*__current_exception()), static_cast<CONTEXT*>(*__current_exception_context())};
+    if (!e.ExceptionRecord || !e.ContextRecord) e = {&plain, &here};
+    onCrash(&e);
+    TerminateProcess(GetCurrentProcess(), e.ExceptionRecord->ExceptionCode);
+}
+
 void installCrashDump() {
     wchar_t dir[MAX_PATH * 4 - 32];
     const DWORD n = GetModuleFileNameW(nullptr, dir, ARRAYSIZE(dir));
@@ -57,4 +78,5 @@ void installCrashDump() {
     wcscpy_s(dumpPath, dir);
     wcscat_s(dumpPath, L"ClipsAndSnips-crash.dmp");
     SetUnhandledExceptionFilter(onCrash);
+    signal(SIGABRT, onAbort);
 }
