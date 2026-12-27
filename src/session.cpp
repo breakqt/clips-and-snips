@@ -37,28 +37,8 @@ static void logBuffer(const RingBuffer& ring, int fps, const Encoder::Log& log) 
     log(buf);
 }
 
-// Temporary diagnostics.
-static void logWorkingSet(const char* when, const Encoder::Log& log) {
-    SIZE_T min = 0, max = 0;
-    DWORD flags = 0;
-    char buf[160];
-    if (GetProcessWorkingSetSizeEx(GetCurrentProcess(), &min, &max, &flags))
-        snprintf(buf, sizeof buf, "working set limits at session %s: min %zu KB, max %zu KB, flags 0x%lX", when,
-                 size_t(min) >> 10, size_t(max) >> 10, flags);
-    else
-        snprintf(buf, sizeof buf, "working set limits at session %s: error %lu", when, GetLastError());
-    log(buf);
-}
-
-
 SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, const std::atomic<bool>& stop) {
     const auto& log = hooks.log;
-    // Declared first, so the end is logged after every ring is gone, however the session ends.
-    struct WorkingSetLog {
-        const Encoder::Log& log;
-        ~WorkingSetLog() { logWorkingSet("end", log); }
-    } workingSetLog{log};
-    logWorkingSet("start", log);
     const HWND hwnd = opt.hwnd;
     const int seconds = opt.seconds;
     const bool replay = opt.keep > 0;
@@ -327,6 +307,7 @@ SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, cons
     } else {
         logBuffer(*ring, cfg.fps, log);
         saver->wait();
+        pollSave(newestPts);  // a press since the last frame
         serveSave(true);
         saver->wait();
     }

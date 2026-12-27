@@ -2,6 +2,7 @@
 #include "text.h"
 #include <algorithm>
 #include <chrono>
+#include <regex>
 #include <set>
 #include <shlobj.h>
 #include <winrt/Windows.Data.Json.h>
@@ -211,19 +212,27 @@ ClipLibrary::Pruned ClipLibrary::prune(int64_t limit, const std::wstring& keep, 
     return out;
 }
 
+// Whether the app itself gave an export this name: "<clip> trim", "YouTube", "20MB" or "20MB AV1", perhaps with " (2)".
+static bool exportName(const fs::path& file) {
+    static const std::wregex ending(LR"(. (trim|YouTube|[0-9]+(\.[0-9]+)?MB( AV1)?)( \([0-9]+\))?$)");
+    return std::regex_search(file.stem().native(), ending);
+}
+
 ClipLibrary::Pruned ClipLibrary::pruneExports(size_t keepCount, const fs::path& skip) {
     Pruned out;
     const IndexLock lock;
     refresh();
+    std::error_code ec;
+    // Without the index, recorded clips can't be told from exports.
+    if (damaged_ || !fs::exists(root_ / L"clips.json", ec)) return out;
     std::set<std::wstring> recorded;
     for (const auto& c : clips_) recorded.insert(lower(c.file));
     const auto recent = fs::file_time_type::clock::now() - std::chrono::seconds(60);
     std::vector<std::pair<fs::file_time_type, fs::path>> found;
-    std::error_code ec;
     for (fs::directory_iterator i(root_ / L"Exports", ec), end; !ec && i != end; i.increment(ec)) {
         std::error_code fe;
         const fs::path& p = i->path();
-        if (lower(p.extension()) != L".mp4" || !i->is_regular_file(fe) || samePath(p, skip)) continue;
+        if (lower(p.extension()) != L".mp4" || !exportName(p) || !i->is_regular_file(fe) || samePath(p, skip)) continue;
         if (recorded.contains(lower(p.lexically_relative(root_)))) continue;
         const auto when = i->last_write_time(fe);
         if (!fe && when < recent) found.emplace_back(when, p);

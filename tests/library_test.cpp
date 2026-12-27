@@ -347,22 +347,31 @@ static void exportsPruned(const fs::path& root) {
         return root / name;
     };
     const fs::path folder = L"Exports";
+    lib.add(add(L"A\\first.mp4", 900), L"A", L"C:\\a.exe");  // nothing is deleted without an index
     // Names run against the ages, so an order by name would fail.
     std::vector<fs::path> newest;
-    for (int i = 1; i <= 15; ++i) newest.push_back(add(folder / (L"clip " + std::to_wstring(100 - i) + L".mp4"), 10 * i));
+    for (int i = 1; i <= 15; ++i) newest.push_back(add(folder / (L"clip " + std::to_wstring(100 - i) + L" trim.mp4"), 10 * i));
     const auto kept = [&] { return std::all_of(newest.begin(), newest.end(), [](const auto& p) { return fs::exists(p); }); };
     CHECK(lib.pruneExports().deleted.empty() && kept());  // 15 is not too many
 
-    const fs::path skip = add(folder / L"skip.mp4", 900), fresh = add(folder / L"fresh.mp4", 0);
-    const fs::path game = add(folder / L"Exports 2026.mp4", 900);  // recorded in a game called "Exports"
+    const fs::path skip = add(folder / L"skip trim.mp4", 900), fresh = add(folder / L"fresh trim.mp4", 0);
+    const fs::path game = add(folder / L"Exports 2026 trim.mp4", 900);  // recorded in a game called "Exports"
     lib.add(game, L"Exports", L"C:\\e.exe");
-    const std::vector<fs::path> others{add(folder / L"notes.txt", 900), add(folder / L"Mine" / L"deeper.mp4", 900),
-                                       add(L"A\\clip.mp4", 900), add(L"beside.mp4", 900)};
-    add(folder / L"a.MP4", 400);
-    add(folder / L"z.mp4", 500);
-    const auto p = lib.pruneExports(15, root / L"EXPORTS" / L"Skip.mp4");
-    CHECK((p.deleted == std::vector<std::wstring>{L"Exports\\a.MP4", L"Exports\\z.mp4"}) && p.inUse.empty());
-    CHECK(!fs::exists(root / folder / L"a.MP4") && !fs::exists(root / folder / L"z.mp4"));
+    const std::vector<fs::path> others{add(folder / L"notes trim.txt", 900), add(folder / L"Mine" / L"deeper trim.mp4", 900),
+                                       add(L"A\\clip trim.mp4", 900), add(L"beside trim.mp4", 900),
+                                       // not named by the app
+                                       add(folder / L"holiday.mp4", 900), add(folder / L"trim.mp4", 900),
+                                       add(folder / L"a trimmed.mp4", 900), add(folder / L"a trim (copy).mp4", 900),
+                                       add(folder / L"a trim 2.mp4", 900), add(folder / L"a MB.mp4", 900),
+                                       add(folder / L"a 20MB HEVC.mp4", 900), add(folder / L"a20MB.mp4", 900)};
+    // Oldest last, the order they are deleted in.
+    const std::vector<std::wstring> old{L"Exports\\a trim.MP4",       L"Exports\\z trim (2).mp4",   L"Exports\\b YouTube.mp4",
+                                        L"Exports\\b YouTube (3).mp4", L"Exports\\c 20MB.mp4",       L"Exports\\c 19.5MB (12).mp4",
+                                        L"Exports\\c 20MB AV1.mp4",    L"Exports\\c 20MB AV1 (2).mp4"};
+    for (size_t i = 0; i < old.size(); ++i) add(old[i], 400 + int(i));
+    const auto p = lib.pruneExports(15, root / L"EXPORTS" / L"Skip Trim.mp4");
+    CHECK(p.deleted == old && p.inUse.empty());
+    CHECK(std::none_of(old.begin(), old.end(), [&](const auto& f) { return fs::exists(root / f); }));
     CHECK(kept() && fs::exists(skip) && fs::exists(fresh) && fs::exists(game));
     CHECK(std::all_of(others.begin(), others.end(), [](const auto& f) { return fs::exists(f); }));
 
@@ -371,6 +380,25 @@ static void exportsPruned(const fs::path& root) {
         CHECK(lib.pruneExports().inUse.size() == 1 && fs::exists(skip));
     }
     CHECK(lib.pruneExports().deleted.size() == 1 && !fs::exists(skip) && kept());
+}
+
+// Without a good index, no export is deleted.
+static void exportsKeptWithoutIndex(const fs::path& root) {
+    const fs::path index = root / L"clips.json", old = root / L"Exports" / L"a trim.mp4";
+    put(old, 10);
+    fs::last_write_time(old, fs::file_time_type::clock::now() - std::chrono::hours(9));
+    const auto untouched = [&](ClipLibrary& l) {
+        const auto p = l.pruneExports(0);
+        return p.deleted.empty() && p.inUse.empty() && fs::exists(old);
+    };
+    ClipLibrary lib(root);
+    CHECK(untouched(lib) && !lib.damaged());  // missing
+    writeFile(index, "{ damaged");
+    CHECK(untouched(lib) && lib.damaged());
+    CHECK(lib.takeDamaged() && untouched(lib));  // told, and now set aside
+    put(root / L"A" / L"1.mp4", 10);
+    lib.add(root / L"A" / L"1.mp4", L"A", L"a.exe");
+    CHECK(lib.pruneExports(0).deleted.size() == 1 && !fs::exists(old));  // a good one again
 }
 
 // The index goes bad while the app is running, not before it starts.
@@ -513,6 +541,7 @@ int wmain(int argc, wchar_t** argv) {
         capitals(tmp / L"capitals");
         renaming(tmp / L"renaming");
         exportsPruned(tmp / L"exports");
+        exportsKeptWithoutIndex(tmp / L"noindex");
         damagedLater(tmp / L"damaged");
         defaultFolder(tmp / L"videos");
         recorderLink();

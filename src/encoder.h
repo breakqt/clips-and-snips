@@ -31,7 +31,6 @@ public:
     const AVCodecContext* codec() const { return ctx_.get(); }
     int width() const { return ctx_->width; }
     int height() const { return ctx_->height; }
-    const std::string& description() const { return desc_; }
 
 private:
     struct Candidate {

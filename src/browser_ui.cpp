@@ -378,7 +378,7 @@ public:
                 busy_ = kSettle;
             }
             if (watch_ != INVALID_HANDLE_VALUE && WaitForSingleObject(watch_, 0) == WAIT_OBJECT_0) {
-                FindNextChangeNotification(watch_);
+                if (!FindNextChangeNotification(watch_)) unwatchFolder();  // else it stays signalled: a rescan without end
                 rescanAt_ = nowSec() + 0.3;  // files come in bursts
             }
             if (rescanAt_ && nowSec() >= rescanAt_) {
@@ -406,6 +406,7 @@ public:
                 std::exchange(later_, nullptr)();
                 busy_ = kSettle;
             }
+            finishExport();  // here as well as in draw(), which a minimized window never gets to
             const bool hidden = IsIconic(wnd_) || occluded_;
             const bool metering = !hidden && tab_ == Tab::Settings && recorder_ && recorder_->phase == RecorderState::Buffering;
             if (updateMeters(metering)) busy_ = std::max(busy_, 1);
@@ -1456,16 +1457,16 @@ private:
         normalPriority();
         // Another clip may be open by now. The result in the right panel is only for the open clip's own export.
         const bool own = !selected_.empty() && samePath(library_.root() / selected_, exportFrom_);
+        // If the clipboard is in use, the usual message and the Copy file button remain.
+        const bool copied = exportError_.empty() && exportingAs_ == Preset::Discord && cfg_.copyAfterExport && copyFile(wnd_, exportTo_);
         if (!exportError_.empty()) {
             if (cancel_) return;
             if (own) exportFailed_ = "Export failed: " + exportError_;
             else problem_ = "Export of " + utf8(exportFrom_.stem()) + " failed: " + exportError_;
         } else if (own) {
             exported_ = exportTo_;
-            // If the clipboard is in use, the usual "Saved" line and the Copy file button remain.
-            if (exportingAs_ == Preset::Discord && cfg_.copyAfterExport && copyFile(wnd_, exported_))
-                exportSaid_ = "Copied \xC2\xB7 " + megabytes(result_.bytes);
-        } else note_ = "Exported " + utf8(exportTo_.filename());
+            if (copied) exportSaid_ = "Copied \xC2\xB7 " + megabytes(result_.bytes);
+        } else note_ = (copied ? "Exported and copied " : "Exported ") + utf8(exportTo_.filename());
         if (exportError_.empty() && exportingAs_ == Preset::Discord) pruneExports();
     }
 
@@ -3348,6 +3349,7 @@ private:
         hint("AV1 is sharper at the same size, but some older phones and PCs can't play it.");
         bool copy = cfg_.copyAfterExport;
         if (checkbox("Copy to clipboard when done", &copy)) change([&](Config& c) { c.copyAfterExport = copy; });
+        hint("Only the 15 newest exports are kept.");
         ImGui::EndChild();
     }
 
