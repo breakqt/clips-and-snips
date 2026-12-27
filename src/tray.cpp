@@ -3,6 +3,7 @@
 #include "chime.h"
 #include "clip_library.h"
 #include "config.h"
+#include "crash_dump.h"
 #include "ff.h"
 #include "game_detect.h"
 #include "hotkey.h"
@@ -150,7 +151,7 @@ private:
             old += L".old";
             MoveFileExW(p.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING);
         }
-        log_ = _wfsopen(p.c_str(), L"ab", _SH_DENYWR);
+        log_ = _wfsopen(p.c_str(), L"ab", _SH_DENYNO);  // the crash handler writes through its own handle
     }
 
     void log(const std::string& s) {
@@ -869,6 +870,7 @@ private:
 };
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
+    installCrashDump();
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     if (__argc > 1 && std::wstring_view(__wargv[1]) == L"--browse")
         return runBrowser(inst, show, __argc > 2 ? __wargv[2] : L"");

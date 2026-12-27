@@ -1,0 +1,60 @@
+#include "crash_dump.h"
+#include <windows.h>
+#include <dbghelp.h>
+
+#pragma comment(lib, "dbghelp.lib")
+
+// Filled in at startup: the handler must not need the heap.
+static wchar_t logPath[MAX_PATH * 4], dumpPath[MAX_PATH * 4];
+static volatile LONG crashedThread = 0;
+
+static void logCrash(const EXCEPTION_RECORD& r) {
+    HMODULE module = nullptr;
+    char name[MAX_PATH] = "unknown module";
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           static_cast<LPCWSTR>(r.ExceptionAddress), &module))
+        GetModuleFileNameA(module, name, MAX_PATH);
+    const char* base = name;
+    for (const char* c = name; *c; ++c)
+        if (*c == '\\') base = c + 1;
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    char line[512];
+    // The offset still means something after a restart; the address doesn't.
+    const int n = wsprintfA(line, "%04d-%02d-%02d %02d:%02d:%02d.%03d  CRASH: exception 0x%08X at 0x%p in %s+0x%IX\r\n",
+                            t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, r.ExceptionCode,
+                            r.ExceptionAddress, base, reinterpret_cast<UINT_PTR>(r.ExceptionAddress) - reinterpret_cast<UINT_PTR>(module));
+    const HANDLE f = CreateFileW(logPath, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    DWORD written;
+    WriteFile(f, line, DWORD(n), &written, nullptr);
+    CloseHandle(f);
+}
+
+static LONG WINAPI onCrash(EXCEPTION_POINTERS* e) {
+    const LONG self = LONG(GetCurrentThreadId());
+    if (const LONG first = InterlockedCompareExchange(&crashedThread, self, 0)) {
+        if (first != self) Sleep(INFINITE);  // returning would end the process before the first dump is done
+        return EXCEPTION_EXECUTE_HANDLER;
+    }
+    logCrash(*e->ExceptionRecord);
+    const HANDLE f = CreateFileW(dumpPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f != INVALID_HANDLE_VALUE) {
+        MINIDUMP_EXCEPTION_INFORMATION info{GetCurrentThreadId(), e, FALSE};
+        MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), f, MiniDumpNormal, &info, nullptr, nullptr);
+        CloseHandle(f);
+    }
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+void installCrashDump() {
+    wchar_t dir[MAX_PATH * 4 - 32];
+    const DWORD n = GetModuleFileNameW(nullptr, dir, ARRAYSIZE(dir));
+    if (!n || n == ARRAYSIZE(dir)) return;
+    *(wcsrchr(dir, L'\\') + 1) = 0;
+    wcscpy_s(logPath, dir);
+    wcscat_s(logPath, L"ClipsAndSnips.log");
+    wcscpy_s(dumpPath, dir);
+    wcscat_s(dumpPath, L"ClipsAndSnips-crash.dmp");
+    SetUnhandledExceptionFilter(onCrash);
+}
