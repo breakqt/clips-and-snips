@@ -3,7 +3,8 @@
 A small, local-only replay clipper for Windows: a RAM-only buffer, a save hotkey, separate sound tracks, per-game folders, quick trimming and small exports. Called Clipper until 2026-12-26. All milestones are done; the history is in git.
 
 ## Next
-- [ ] **Swap FFmpeg to the BtbN `n9.1` build** (win64, GPL, shared). `third_party/ffmpeg` is gyan.dev's 9.1 full build today. Keep `third_party/_dl/ffmpeg-9.1-full_build-shared.zip` as the rollback until the swap passes all 13 tests and `ClipsAndSnips-cli --hw-test --bench`. Then check that the DLL names still match the globs in `CMakeLists.txt`, that `LICENSE` is where the `portable` target expects it, and rebuild the zip.
+- [x] **Swap FFmpeg to the BtbN `n9.1` build** (win64, GPL, shared): `n9.1-63-g97bfcd7fe3` from `autobuild-2026-12-27-12-42`, all 13 tests pass. The exact tag, URL and checksum are in `README.txt`; update them with every swap. The zip is kept in `third_party/_dl`.
+- [ ] Run `ClipsAndSnips-cli --hw-test --bench` on the new FFmpeg while no game is running. Then the rollback, `third_party/_dl/ffmpeg-9.1-full_build-shared.zip`, can go.
 
 ## Decisions
 - **Native capture, not libobs.** No injection, so nothing touches the game process. The price: A/V sync and the capture edge cases are ours.
