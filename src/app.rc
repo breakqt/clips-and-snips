@@ -1,6 +1,12 @@
 #include <windows.h>
 #include <winver.h>
 
+// Explorer shows the lowest ID as the program's icon. The rest are the tray's.
+1 ICON "../assets/clips-and-snips.ico"
+2 ICON "../assets/tray-recording.ico"
+3 ICON "../assets/tray-paused.ico"
+4 ICON "../assets/tray-off.ico"
+
 // The name Windows shows in Task Manager, notifications and graphics settings.
 VS_VERSION_INFO VERSIONINFO
 FILEOS VOS_NT_WINDOWS32

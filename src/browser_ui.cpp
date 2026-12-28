@@ -306,7 +306,9 @@ public:
         };
         wc.hInstance = inst;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));  // from app.rc
+        wc.hIconSm = smallIcon_ = HICON(LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
+                                                   GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
         wc.lpszClassName = kClass;
         RegisterClassExW(&wc);
         const float dpi = float(GetDpiForSystem()) / 96;
@@ -347,6 +349,7 @@ public:
         ImGui_ImplWin32_Shutdown();
         ImGui::DestroyContext();
         DestroyWindow(wnd_);
+        DestroyIcon(smallIcon_);
     }
 
     void run() {
@@ -3931,6 +3934,7 @@ private:
     }
 
     HWND wnd_ = nullptr;
+    HICON smallIcon_ = nullptr;
     com_ptr<ID3D11Device> dev_;
     com_ptr<ID3D11DeviceContext> ctx_;
     com_ptr<IDXGISwapChain1> swap_;

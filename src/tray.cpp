@@ -65,29 +65,10 @@ static std::wstring menuText(std::wstring s, size_t max = 60) {
     return s;
 }
 
-static HICON dotIcon(COLORREF color) {
-    const int n = GetSystemMetrics(SM_CXSMICON);
-    BITMAPINFO bi{};
-    bi.bmiHeader = {sizeof bi.bmiHeader, n, -n, 1, 32, BI_RGB, 0, 0, 0, 0, 0};
-    void* bits = nullptr;
-    HBITMAP bmp = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!bmp) return LoadIconW(nullptr, IDI_APPLICATION);
-    for (int y = 0; y < n; ++y)
-        for (int x = 0; x < n; ++x) {
-            // White ring around a coloured dot, readable on light and dark taskbars.
-            const double r = std::hypot(x + 0.5 - n / 2.0, y + 0.5 - n / 2.0) / (n / 2.0), px = 2.0 / n;
-            const double alpha = std::clamp((1.0 - r) / px, 0.0, 1.0), dot = std::clamp((0.72 - r) / px + 0.5, 0.0, 1.0);
-            const auto mix = [&](BYTE c) { return DWORD((255 + (c - 255) * dot) * alpha); };
-            static_cast<DWORD*>(bits)[y * n + x] = DWORD(255 * alpha) << 24 | mix(GetRValue(color)) << 16 |
-                                                   mix(GetGValue(color)) << 8 | mix(GetBValue(color));
-        }
-    const std::vector<BYTE> zero(size_t((n + 15) / 16 * 2 * n));
-    HBITMAP mask = CreateBitmap(n, n, 1, 1, zero.data());
-    ICONINFO ii{TRUE, 0, 0, mask, bmp};
-    HICON icon = CreateIconIndirect(&ii);
-    DeleteObject(bmp);
-    DeleteObject(mask);
-    return icon;
+// An icon from app.rc at the tray's size.
+static HICON trayIcon(HINSTANCE inst, int id) {
+    return HICON(LoadImageW(inst, MAKEINTRESOURCEW(id), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
+                            GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
 }
 
 class App {
@@ -100,8 +81,9 @@ public:
         openLog();
         log("started");
         taskbarCreated_ = RegisterWindowMessageW(L"TaskbarCreated");
-        idle_ = dotIcon(RGB(130, 130, 130));
-        live_ = dotIcon(RGB(220, 40, 40));
+        recordingIcon_ = trayIcon(inst, 2);
+        pausedIcon_ = trayIcon(inst, 3);
+        offIcon_ = trayIcon(inst, 4);
 
         WNDCLASSW wc{};
         wc.lpfnWndProc = [](HWND h, UINT m, WPARAM w, LPARAM l) -> LRESULT {
@@ -131,8 +113,9 @@ public:
         if (power_) UnregisterSuspendResumeNotification(power_);
         SetWindowLongPtrW(wnd_, GWLP_USERDATA, 0);
         DestroyWindow(wnd_);
-        DestroyIcon(idle_);
-        DestroyIcon(live_);
+        DestroyIcon(recordingIcon_);
+        DestroyIcon(pausedIcon_);
+        DestroyIcon(offIcon_);
         if (log_) fclose(log_);
     }
 
@@ -176,7 +159,7 @@ private:
         auto n = iconData();
         n.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
         n.uCallbackMessage = WM_TRAY;
-        n.hIcon = idle_;
+        n.hIcon = offIcon_;
         wcscpy_s(n.szTip, kAppName);
         Shell_NotifyIconW(NIM_ADD, &n);
         n.uVersion = NOTIFYICON_VERSION_4;
@@ -213,7 +196,7 @@ private:
         shown_ = tip;
         auto n = iconData();
         n.uFlags = NIF_ICON | NIF_TIP | NIF_SHOWTIP;
-        n.hIcon = ready_ && !paused_ ? live_ : idle_;
+        n.hIcon = !ready_ ? offIcon_ : paused_ ? pausedIcon_ : recordingIcon_;
         wcsncpy_s(n.szTip, tip.c_str(), _TRUNCATE);
         Shell_NotifyIconW(NIM_MODIFY, &n);
     }
@@ -829,7 +812,7 @@ private:
     fs::path dir_;
     HWND wnd_ = nullptr;
     UINT taskbarCreated_ = 0;
-    HICON idle_ = nullptr, live_ = nullptr;
+    HICON recordingIcon_ = nullptr, pausedIcon_ = nullptr, offIcon_ = nullptr;
     std::wstring shown_;
     FILE* log_ = nullptr;
     std::mutex logMutex_;
