@@ -16,7 +16,7 @@ A small, local-only replay clipper for Windows: a RAM-only buffer, a save hotkey
 - **Sound:** a clip starts with a mix, because most players only play the first track; the separate tracks follow. Sources are system, game only, game + Discord, or none, plus the microphone. A lost device is filled with silence and reopened.
 - **Game detection:** by path only, from Steam, Epic, GOG, Battle.net, Xbox and Windows' own list. Choices are remembered per exe.
 - **Deleting:** the storage limit is off until set, and removes only the oldest unstarred clips the app recorded. Only the 15 newest exports are kept.
-- **Exports:** lossless copies the video, so it starts on a keyframe, up to 1 s early. Discord is two-pass x264 or SVT-AV1 under 20 MB, dropping frame rate before resolution, with sound at -16 LUFS (at most +12 dB). YouTube is a GPU encode with at least 1440 lines and 24 Mbps. Sound stays at 192 kbps, because FFmpeg's AAC encoder can hang at 384.
+- **Exports:** the window offers Discord and YouTube. Lossless and separate tracks remain in `exporter`, used only by tests. Discord is two-pass x264 or SVT-AV1 under 20, 50 or 100 MB, dropping frame rate before resolution, with sound at -16 LUFS (at most +12 dB). YouTube is a GPU encode with at least 1440 lines and 24 Mbps. Sound stays at 192 kbps, because FFmpeg's AAC encoder can hang at 384.
 - **Private and portable:** no networking code. Settings, log and crash dumps sit beside the exe. FFmpeg ships with the app; its GPL build means a distributed app must be GPL-compatible.
 - **Old names kept on purpose:** the hidden mutex and window classes, so an old copy and a new one never record at once, and `Videos\Clipper` if that folder exists.
 
