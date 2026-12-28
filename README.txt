@@ -27,11 +27,9 @@ next to the app, and in third_party/ffmpeg and third_party/imgui when building
 from source.
 
 SOURCE CODE
-The full GPLv3 source code of Clips and Snips and the matching BtbN FFmpeg build
-(autobuild-2026-12-27-12-42) are available directly on request. Ask breakqt, who
-shared this app with you.
+Clips and Snips:  https://github.com/breakqt/clips-and-snips
 
-The FFmpeg DLLs come unmodified from that build, which is unpacked to
+The FFmpeg DLLs come unmodified from this BtbN build, which is unpacked to
 third_party/ffmpeg when building from source:
 
 Version:          n9.1-63-g97bfcd7fe3-20261227 (win64, GPL, shared)
@@ -44,4 +42,4 @@ Zip:              ffmpeg-n9.1-63-g97bfcd7fe3-win64-gpl-shared-9.1.zip
 Written offer: for at least three years after you receive a copy of this
 program, you can get the complete corresponding source code for both Clips and
 Snips and the exact FFmpeg build named above, for no more than the cost of
-sending it.
+sending it. Ask at https://github.com/breakqt/clips-and-snips/issues
