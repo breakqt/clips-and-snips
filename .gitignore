@@ -4,3 +4,6 @@ third_party/
 *.mkv
 *.log
 config.json
+CLAUDE.md
+.claude/
+PLAN.md
