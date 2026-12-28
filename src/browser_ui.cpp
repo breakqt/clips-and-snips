@@ -2640,18 +2640,34 @@ private:
         ImGui::SameLine();
         ImGui::AlignTextToFramePadding();
         ImGui::TextDisabled("?");
-        ImGui::SetItemTooltip("Space: play or pause\n"
-                              "Left / Right: one second\n"
-                              ", / . : one frame\n"
-                              "I / O: start or end the trim here\n"
-                              "Home / End: go to trim start or end\n"
-                              "S: star the clip\n"
-                              "Ctrl+Shift+S: save the export as\n"
-                              "Esc: close the clip\n"
-                              "Shift+drag a handle: slower\n"
-                              "Double-click trim, volume or zoom: reset\n"
-                              "Wheel on the timeline: zoom\n"
-                              "Shift+wheel: scroll");
+        if (ImGui::BeginItemTooltip()) {
+            static constexpr const char* kShortcuts[][2] = {
+                {"Space", "play or pause"},
+                {"Left / Right", "one second"},
+                {", / .", "one frame"},
+                {"I / O", "set trim start / end"},
+                {"Home / End", "go to trim start / end"},
+                {"S", "star / unstar"},
+                {"Ctrl+Shift+S", "export as\xE2\x80\xA6"},
+                {"Esc", "close the clip"},
+                {"Shift+drag handle", "fine trim"},
+                {"Double-click trim, volume, zoom", "reset"},
+                {"Wheel on timeline", "zoom"},
+                {"Shift+wheel", "scroll"},
+            };
+            ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, {std::floor(8 * scale_), std::floor(2 * scale_)});
+            if (ImGui::BeginTable("shortcuts", 2, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoSavedSettings)) {
+                for (const auto& [keys, action] : kShortcuts) {
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(keys);
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(action);
+                }
+                ImGui::EndTable();
+            }
+            ImGui::PopStyleVar();
+            ImGui::EndTooltip();
+        }
     }
 
     // The whole clip, however far the timeline is zoomed in. Click or drag to go there.
