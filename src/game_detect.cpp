@@ -1,7 +1,6 @@
 #include "game_detect.h"
 #include "text.h"
 #include <algorithm>
-#include <iterator>
 #include <regex>
 #include <set>
 #include <shlobj.h>

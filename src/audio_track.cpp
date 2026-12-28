@@ -2,7 +2,6 @@
 #include "sleep_watch.h"
 #include <algorithm>
 #include <avrt.h>
-#include <cmath>
 
 // With nothing arriving for this long, the track fills up with silence. Windows
 // sends no packets at all while nothing plays, so this is the normal idle state.

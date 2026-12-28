@@ -74,16 +74,16 @@ target_link_directories(core PUBLIC "${FFMPEG_DIR}/lib")
 target_link_libraries(core PUBLIC avcodec avformat avutil swresample swscale d3d11 dxgi dwmapi windowsapp shell32 ole32
   user32 gdi32 advapi32 version mmdevapi avrt)
 
-# The app: lives in the tray, no console.
-# With --browse it is the clip browser instead, as a separate process.
 add_library(imgui STATIC
   "${IMGUI_DIR}/imgui.cpp" "${IMGUI_DIR}/imgui_draw.cpp" "${IMGUI_DIR}/imgui_tables.cpp" "${IMGUI_DIR}/imgui_widgets.cpp"
   "${IMGUI_DIR}/backends/imgui_impl_dx11.cpp" "${IMGUI_DIR}/backends/imgui_impl_win32.cpp")
 target_compile_definitions(imgui PUBLIC UNICODE _UNICODE IMGUI_DISABLE_OBSOLETE_FUNCTIONS IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
 target_include_directories(imgui SYSTEM PUBLIC "${IMGUI_DIR}")
 
+# The app: lives in the tray, no console.
+# With --browse it is the clip browser instead, as a separate process.
 add_executable(ClipsAndSnips WIN32 src/tray.cpp src/crash_dump.cpp src/chime.cpp src/browser_ui.cpp src/browser_ui_helpers.cpp src/player.cpp src/thumbnails.cpp src/app.rc)
-target_link_libraries(ClipsAndSnips PRIVATE core imgui gdi32 comctl32 winmm d3dcompiler delayimp)
+target_link_libraries(ClipsAndSnips PRIVATE core imgui winmm d3dcompiler delayimp)
 # Only the browser compiles shaders; the recorder shouldn't carry the compiler.
 target_link_options(ClipsAndSnips PRIVATE /DELAYLOAD:d3dcompiler_47.dll)
 # Writes ClipsAndSnips.pdb next to the exe. The portable zip leaves it out.

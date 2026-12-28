@@ -9,7 +9,6 @@
 #include "sized_export.h"
 #include "text.h"
 #include <winrt/Windows.Graphics.Capture.h>
-#include <algorithm>
 #include <cstdarg>
 #include <mutex>
 #include <string_view>
