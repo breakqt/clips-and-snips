@@ -253,6 +253,7 @@ private:
         } catch (const std::exception& e) {
             notify(L"Start with Windows: " + wide(e.what()));
         }
+        if (first && !cfg_.setupDone) openWindow();  // it shows the first-time setup
     }
 
     void apply(Config next, bool first) {
