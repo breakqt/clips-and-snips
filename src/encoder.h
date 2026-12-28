@@ -19,7 +19,7 @@ public:
     using Sink = std::function<void(AVPacket*)>;
     using Log = std::function<void(const std::string&)>;
 
-    // Test-encodes each candidate on this PC and returns the first that works.
+    // Test-encodes each candidate on this PC and returns the first that works. The log says which, and why others didn't.
     static std::unique_ptr<Encoder> open(ID3D11Device* dev, const EncoderConfig& cfg, const Log& log);
 
     // fresh = convert the newest picture; otherwise repeat the previous one.
@@ -38,7 +38,7 @@ private:
         bool gpuFrames;  // false = go through system memory (x264, or a different GPU)
     };
     static std::vector<Candidate> candidates(ID3D11Device* dev, const EncoderConfig& cfg);
-    Encoder(ID3D11Device* dev, const EncoderConfig& cfg, const Candidate& c);
+    Encoder(ID3D11Device* dev, const EncoderConfig& cfg, const Candidate& c, const Log& log);
     FfPtr<AVFrame> newFrame(Converter* conv);
     void send(AVFrame* f, const Sink& sink);
     void probe();

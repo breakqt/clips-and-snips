@@ -3,6 +3,7 @@
 // With a path: keeps the AV1 clip there.
 #include "../src/clip_saver.h"
 #include "../src/encoder.h"
+#include "../src/ff_log.h"
 #include "../src/exporter.h"
 #include "../src/media_file.h"
 #include <cmath>
@@ -129,6 +130,33 @@ static void replay(Encoder& enc, AVCodecID id, const fs::path& dir, const wchar_
     if (keepAt) fs::copy_file(clip, keepAt, fs::copy_options::overwrite_existing);
 }
 
+// What FFmpeg says and which options it ignored must reach the log.
+static void messages() {
+    FfErrors outer;
+    {
+        FfErrors inner;
+        av_log(nullptr, AV_LOG_ERROR, "Required: %d.%d Found: %d.%d\n", 13, 1, 13, 0);
+        av_log(nullptr, AV_LOG_WARNING, "not an error\n");
+        av_log(nullptr, AV_LOG_ERROR, "second\n");
+        CHECK(inner.take() == "Required: 13.1 Found: 13.0; second" && inner.take().empty());
+    }
+    av_log(nullptr, AV_LOG_ERROR, "outer\n");
+    CHECK(outer.take() == "outer");
+
+    const AVCodec* codec = avcodec_find_encoder_by_name("libx264");
+    FfPtr<AVCodecContext> x(avcodec_alloc_context3(codec));
+    x->width = x->height = 128;
+    x->pix_fmt = AV_PIX_FMT_YUV420P;
+    x->time_base = {1, 60};
+    AVDictionary* o = nullptr;
+    av_dict_set(&o, "preset", "veryfast", 0);
+    av_dict_set(&o, "renamed", "1", 0);
+    ffcheck(avcodec_open2(x.get(), codec, &o), "open x264");
+    CHECK(unusedOptions("libx264", o) == "WARNING: libx264 ignored unknown options: renamed=1");
+    av_dict_free(&o);
+    CHECK(unusedOptions("libx264", o).empty());
+}
+
 int wmain(int argc, wchar_t** argv) {
     av_log_set_level(AV_LOG_ERROR);
     const fs::path dir = fs::temp_directory_path() / L"clipper encoder t\u00e9st";
@@ -136,6 +164,7 @@ int wmain(int argc, wchar_t** argv) {
     fs::create_directories(dir);
     try {
         winrt::init_apartment();
+        messages();
         check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
                                 D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0,
                                 D3D11_SDK_VERSION, g_dev.put(), nullptr, nullptr), "D3D11CreateDevice");

@@ -485,7 +485,10 @@ int wmain(int argc, wchar_t** argv) {
         exportSized({clip, to, 2.7, 5.5, {true, true}, false}, 400'000, progress, go);
         CHECK(readAll(to).audio.empty());
         {  // for YouTube: scaled up, by the GPU where there is one
-            const auto r = exportYouTube({clip, to, 2.7, 5.5, {false, false}, false}, progress, go);
+            std::string said;
+            const auto r = exportYouTube({clip, to, 2.7, 5.5, {false, false}, false}, progress, go, [&](const std::string& s) { said += s + "\n"; });
+            printf("%s", said.c_str());
+            CHECK(said.find("encoder: ") != said.npos && said.find("WARNING") == said.npos);
             const MediaFile file(to);
             const MediaFile source(clip);
             const AVCodecParameters *made = file.video()->codecpar, *from = source.video()->codecpar;

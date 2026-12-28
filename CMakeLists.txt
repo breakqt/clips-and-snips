@@ -52,6 +52,7 @@ add_library(core STATIC
   src/capture_dda.cpp
   src/capture_switch.cpp
   src/encoder.cpp
+  src/ff_log.cpp
   src/muxer.cpp
   src/locked_memory.cpp
   src/ring_buffer.cpp

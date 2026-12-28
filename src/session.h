@@ -31,6 +31,7 @@ struct BufferUse {
 struct SessionHooks {
     std::function<void(const std::string&)> log;   // any thread
     std::function<void(const std::string&)> notice;  // problems to show the user; any thread, optional
+    std::function<void()> softwareEncoder;         // no GPU encoder worked, so x264 records; before ready; optional
     // The rest only matter when buffering.
     std::function<bool()> takeSave;                // polled every frame; true = save a clip
     std::function<std::filesystem::path()> newClip;  // where it goes; called on the saving thread

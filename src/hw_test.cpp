@@ -4,6 +4,7 @@
 #include "converter.h"
 #include "displays.h"
 #include "encoder.h"
+#include "ff_log.h"
 #include "ring_buffer.h"
 #include "sized_export.h"
 #include "text.h"
@@ -299,7 +300,9 @@ Pick pick(ID3D11Device* dev, const EncoderConfig& cfg) {
     try {
         const auto e = Encoder::open(dev, cfg, [&](const std::string& s) {
             if (s.starts_with("encoder: ")) p.desc = s.substr(9);
-            else if (s.starts_with("encoder ")) p.rejected += "; " + s.substr(8) + " (" + reason(takeLog(), "no more details") + ")";
+            else if (s.starts_with("WARNING: ")) p.rejected += "; " + s;
+            else if (const size_t at = s.find(" rejected: "); s.starts_with("encoder ") && at != s.npos)
+                p.rejected += "; " + s.substr(8, at + 3) + reason(takeLog(), s.substr(at + 11));
         });
         p.name = e->codec()->codec->name;
         p.bitRate = e->codec()->bit_rate;
@@ -477,7 +480,7 @@ com_ptr<ID3D11Device> makeDevice(IDXGIAdapter* on, D3D_DRIVER_TYPE type, UINT fl
 }  // namespace
 
 int runHwTest(bool bench) {
-    av_log_set_callback(keepLog);
+    ffLogTo(keepLog);
     // SVT-AV1 prints its settings into the table unless told not to. It reads the C runtime's variables, not ours.
     if (const HMODULE crt = GetModuleHandleW(L"ucrtbase.dll"))
         if (const auto set = reinterpret_cast<int(__cdecl*)(const char*, const char*)>(GetProcAddress(crt, "_putenv_s"))) set("SVT_LOG", "1");
@@ -504,6 +507,6 @@ int runHwTest(bool bench) {
     }
     printf("\n%d passed, %d warnings, %d failed, %d skipped: %s\n", g_count[Pass], g_count[Warn], g_count[Fail], g_count[Skip],
            g_count[Fail] ? "FAIL" : "OK");
-    av_log_set_callback(av_log_default_callback);
+    ffLogTo(av_log_default_callback);
     return g_count[Fail] != 0;
 }

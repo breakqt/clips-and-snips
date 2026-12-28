@@ -81,6 +81,24 @@ static bool primaryButton(const char* label, ImVec2 size = {0, 0}) {
     return filledButton(label, size, kText, IM_COL32(0xe8, 0xe5, 0xfa, 255), IM_COL32(0xc2, 0xbd, 0xe0, 255), kWindow);
 }
 
+// To the recorder's log, which is another process's file: opened for each line, as the crash handler does.
+static void logExport(const std::string& s) {
+    wchar_t exe[MAX_PATH * 4];
+    exe[std::min(GetModuleFileNameW(nullptr, exe, DWORD(std::size(exe))), DWORD(std::size(exe) - 1))] = 0;
+    const fs::path to = fs::path(exe).parent_path() / L"ClipsAndSnips.log";
+    const winrt::file_handle f(CreateFileW(to.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                           OPEN_ALWAYS, 0, nullptr));
+    if (!f) return;
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    char at[64];
+    snprintf(at, sizeof at, "%04d-%02d-%02d %02d:%02d:%02d.%03d  export: ", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond,
+             t.wMilliseconds);
+    const std::string line = at + s + "\r\n";
+    DWORD written;
+    WriteFile(f.get(), line.data(), DWORD(line.size()), &written, nullptr);
+}
+
 enum class Tab { Library, Editor, Settings };
 
 // A .mp4 in the clip folder. Only indexed ones can have a star: nothing else
@@ -1433,8 +1451,8 @@ private:
             exportThread_ = std::thread([this, job, preset, av1 = encodesAv1(preset), limit = sizeLimit(preset), h = wnd_] {
                 try {
                     result_ = preset == Preset::Original  ? exportTrim(job, progress_, cancel_)
-                              : preset == Preset::YouTube ? exportYouTube(job, progress_, cancel_)
-                                                          : exportSized(job, limit, progress_, cancel_, av1);
+                              : preset == Preset::YouTube ? exportYouTube(job, progress_, cancel_, logExport)
+                                                          : exportSized(job, limit, progress_, cancel_, av1, logExport);
                 } catch (const std::exception& e) {
                     exportError_ = e.what();
                 }

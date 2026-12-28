@@ -225,38 +225,57 @@ void Player::copyPicture(const AVFrame* f, Frame& out) {
     ctx_->UpdateSubresource(out.tex.get(), 0, nullptr, upload_.data(), w, 0);
 }
 
+// On the GPU if there is a device for it, else on the processor.
+static FfPtr<AVCodecContext> openDecoder(const AVStream* v, AVBufferRef* hw) {
+    // For AV1 FFmpeg would pick libdav1d, which never uses the GPU. Its own decoder does, and can't do without.
+    const AVCodec* codec = hw && v->codecpar->codec_id == AV_CODEC_ID_AV1 ? avcodec_find_decoder_by_name("av1") : nullptr;
+    if (!codec) codec = avcodec_find_decoder(v->codecpar->codec_id);
+    if (!codec) throw std::runtime_error("no decoder for this kind of video");
+    FfPtr<AVCodecContext> dec(avcodec_alloc_context3(codec));
+    if (!dec) throw std::bad_alloc();
+    ffcheck(avcodec_parameters_to_context(dec.get(), v->codecpar), "video parameters");
+    dec->pkt_timebase = v->time_base;
+    if (hw) {
+        dec->hw_device_ctx = av_buffer_ref(hw);
+        dec->get_format = pickFormat;
+        dec->extra_hw_frames = 2;
+    }
+    dec->thread_count = 4;  // for software decoding
+    ffcheck(avcodec_open2(dec.get(), codec, nullptr), "open video decoder");
+    return dec;
+}
+
 void Player::videoLoop() {
     MediaFile file(file_);
     const int stream = file.video()->index;
     file.select({stream});
     const double tb = av_q2d(file.video()->time_base);
 
-    const AVCodec* codec = avcodec_find_decoder(file.video()->codecpar->codec_id);
-    if (!codec) throw std::runtime_error("no decoder for this kind of video");
-    FfPtr<AVCodecContext> dec(avcodec_alloc_context3(codec));
     FfPtr<AVBufferRef> hw(av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA));
-    if (!dec || !hw) throw std::bad_alloc();
-    ffcheck(avcodec_parameters_to_context(dec.get(), file.video()->codecpar), "video parameters");
-    dec->pkt_timebase = file.video()->time_base;
+    if (!hw) throw std::bad_alloc();
     auto* d3d = static_cast<AVD3D11VADeviceContext*>(reinterpret_cast<AVHWDeviceContext*>(hw->data)->hwctx);
     d3d->device = dev_.get();
     dev_->AddRef();  // released by FFmpeg
-    if (av_hwdevice_ctx_init(hw.get()) >= 0) {
-        dec->hw_device_ctx = av_buffer_ref(hw.get());
-        dec->get_format = pickFormat;
+    bool gpu = av_hwdevice_ctx_init(hw.get()) >= 0;
+    FfPtr<AVCodecContext> dec;
+    if (gpu) {
+        try {
+            dec = openDecoder(file.video(), hw.get());
+        } catch (const std::exception&) {
+            gpu = false;
+        }
     }
-    dec->extra_hw_frames = 2;
-    dec->thread_count = 4;  // for software decoding
-    ffcheck(avcodec_open2(dec.get(), codec, nullptr), "open video decoder");
+    if (!dec) dec = openDecoder(file.video(), nullptr);
 
     FfPtr<AVFrame> f(av_frame_alloc()), held(av_frame_alloc());
     FfPtr<AVPacket> pkt(av_packet_alloc());
     if (!f || !held || !pkt) throw std::bad_alloc();
     int bad = 0;
+    bool decoded = false;  // this decoder has given a picture
     const auto next = [&] {  // false at the end
         for (;;) {
             const int r = avcodec_receive_frame(dec.get(), f.get());
-            if (r == 0) return true;
+            if (r == 0) return decoded = true;
             if (r == AVERROR_EOF) return false;
             if (r != AVERROR(EAGAIN)) ffcheck(r, "decode video");
             if (!file.read(pkt.get())) {
@@ -265,7 +284,8 @@ void Player::videoLoop() {
             }
             const int s = avcodec_send_packet(dec.get(), pkt.get());
             av_packet_unref(pkt.get());
-            if (s < 0 && ++bad > 100) ffcheck(s, "decode video");
+            // Damaged packets only cost a picture, but a GPU that can't decode this clip should give up at once.
+            if (s < 0 && ((gpu && (s != AVERROR_INVALIDDATA || !decoded)) || ++bad > 100)) ffcheck(s, "decode video");
         }
     };
     const auto times = [&](const AVFrame* p) {
@@ -275,6 +295,43 @@ void Player::videoLoop() {
 
     bool eof = false;
     double reached = 0;  // end of the last decoded picture
+    // Decodes the next picture into out, or after a jump the one at target. False if there is none.
+    const auto produce = [&](Frame& out, bool jump, double target, bool reposition) {
+        const AVFrame* use = nullptr;
+        if (jump || reposition) {
+            if (reposition || eof || target < reached - kEps || target > reached + 0.5) {
+                file.seek(stream, target);
+                avcodec_flush_buffers(dec.get());
+                eof = false;
+            }
+            av_frame_unref(held.get());
+            while (!quit_ && !use) {
+                if (!next()) {
+                    eof = true;  // past the last picture: a jump shows that one
+                    if (jump && held->buf[0]) use = held.get();
+                    break;
+                }
+                if (times(f.get()).second > target + kEps) use = f.get();
+                else {
+                    av_frame_unref(held.get());
+                    av_frame_move_ref(held.get(), f.get());
+                }
+            }
+        } else if (next()) {
+            use = f.get();
+        } else {
+            eof = true;
+        }
+        if (use) {
+            copyPicture(use, out);
+            std::tie(out.from, out.to) = times(use);
+            out.jump = jump;
+            reached = out.to;
+        }
+        av_frame_unref(f.get());
+        return use != nullptr;
+    };
+
     for (;;) {
         bool jump = false;
         double target = 0;
@@ -302,44 +359,26 @@ void Player::videoLoop() {
         }
         if (!out) out = std::make_unique<Frame>();
 
-        const AVFrame* use = nullptr;
-        if (jump) {
-            if (eof || target < reached - kEps || target > reached + 0.5) {
-                file.seek(stream, target);
-                avcodec_flush_buffers(dec.get());
-                eof = false;
-            }
+        bool got = false;
+        try {
+            got = produce(*out, jump, target, false);
+        } catch (const std::exception&) {
+            if (!gpu) throw;
+            // The GPU gave up: the processor takes over from the same picture, for the rest of the clip.
+            gpu = false;
+            av_frame_unref(f.get());
             av_frame_unref(held.get());
-            while (!quit_ && !use) {
-                if (!next()) {
-                    eof = true;  // past the last picture: show that one
-                    if (held->buf[0]) use = held.get();
-                    break;
-                }
-                if (times(f.get()).second > target + kEps) use = f.get();
-                else {
-                    av_frame_unref(held.get());
-                    av_frame_move_ref(held.get(), f.get());
-                }
-            }
-        } else if (next()) {
-            use = f.get();
-        } else {
-            eof = true;
-        }
-        if (use) {
-            copyPicture(use, *out);
-            std::tie(out->from, out->to) = times(use);
-            out->jump = jump;
-            reached = out->to;
+            av_packet_unref(pkt.get());
+            dec = openDecoder(file.video(), nullptr);
+            bad = 0;
+            got = produce(*out, jump, jump ? target : reached, true);
         }
         {
             const std::lock_guard lock(m_);
             if (jump) seeking_ = false;
-            if (use) queue_.push_back(std::move(out));
+            if (got) queue_.push_back(std::move(out));
             else free_.push_back(std::move(out));
         }
-        av_frame_unref(f.get());
         if (jump) wake_();
     }
 }

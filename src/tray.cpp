@@ -430,6 +430,11 @@ private:
             auto* text = new std::string(s);
             if (!PostMessageW(wnd_, WM_NOTICE, 0, LPARAM(text))) delete text;
         };
+        hooks.softwareEncoder = [this, notice = hooks.notice] {
+            if (std::exchange(toldSoftware_, true)) return;
+            notice("No graphics card encoder works, so the processor records instead (x264, at most 1080p). "
+                   "Games may run slower. Details are in ClipsAndSnips.log.");
+        };
         hooks.takeSave = [this] { return saveWanted_.exchange(false); };
         hooks.newClip = [this, clip] {
             clip->root = usableRoot();
@@ -859,6 +864,7 @@ private:
     std::thread worker_;
     std::atomic<bool> stop_{false}, ready_{false}, paused_{false}, saveWanted_{false};
     SessionControls controls_;
+    bool toldSoftware_ = false;  // once per run; only the recording thread uses it, and there is one at a time
     std::atomic<int64_t> bufferUsed_{0}, bufferSize_{0};
     std::atomic<int> bufferSeconds_{0}, bufferKeep_{0};
     RecorderPublisher link_;

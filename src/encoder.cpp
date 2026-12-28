@@ -1,4 +1,5 @@
 #include "encoder.h"
+#include "ff_log.h"
 #include <algorithm>
 #include <cmath>
 
@@ -74,7 +75,7 @@ static std::string amfOptions(const AVCodecContext* x) {
     return out;
 }
 
-Encoder::Encoder(ID3D11Device* dev, const EncoderConfig& cfg, const Candidate& c) : gpuFrames_(c.gpuFrames) {
+Encoder::Encoder(ID3D11Device* dev, const EncoderConfig& cfg, const Candidate& c, const Log& log) : gpuFrames_(c.gpuFrames) {
     dev_.copy_from(dev);
     dev_->GetImmediateContext(d3dCtx_.put());
     const AVCodec* codec = avcodec_find_encoder_by_name(c.codec.c_str());
@@ -172,7 +173,9 @@ Encoder::Encoder(ID3D11Device* dev, const EncoderConfig& cfg, const Candidate& c
         av_dict_set(&o, "preset", "veryfast", 0);
     }
     const int r = avcodec_open2(x, codec, &o);
+    const std::string unused = unusedOptions(c.codec, o);
     av_dict_free(&o);
+    if (!unused.empty()) log(unused);
     ffcheck(r, "open");
 
     char buf[160];
@@ -274,15 +277,17 @@ void Encoder::probe() {
 
 std::unique_ptr<Encoder> Encoder::open(ID3D11Device* dev, const EncoderConfig& cfg, const Log& log) {
     for (const auto& c : candidates(dev, cfg)) {
+        FfErrors errors;
         try {
-            std::unique_ptr<Encoder>(new Encoder(dev, cfg, c))->probe();
+            std::unique_ptr<Encoder>(new Encoder(dev, cfg, c, log))->probe();
             // A flushed encoder can't be reused, so open a clean one.
-            std::unique_ptr<Encoder> e(new Encoder(dev, cfg, c));
+            std::unique_ptr<Encoder> e(new Encoder(dev, cfg, c, [](const std::string&) {}));  // the first one logged any warnings
             log("encoder: " + e->desc_);
             if (has(c.codec, "amf")) log("AMF options: " + amfOptions(e->codec()));
             return e;
         } catch (const std::exception& ex) {
-            log("encoder " + c.codec + " rejected: " + ex.what());
+            const std::string why = errors.take();  // FFmpeg's own words, such as the NVENC version it needs
+            log("encoder " + c.codec + " rejected: " + ex.what() + (why.empty() ? "" : " (" + why + ")"));
         }
     }
     throw std::runtime_error("no working video encoder");

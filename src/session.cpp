@@ -52,6 +52,7 @@ SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, cons
 
     auto dev = deviceFor(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), log);
     auto enc = Encoder::open(dev.get(), cfg, log);
+    if (hooks.softwareEncoder && cfg.force.empty() && !strcmp(enc->codec()->codec->name, "libx264")) hooks.softwareEncoder();
     Converter conv(dev.get(), enc->width(), enc->height(), cfg.fps);
     CaptureSwitch cap(dev.get(), hwnd, opt.capture, log, hooks.notice);
 

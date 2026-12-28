@@ -1,5 +1,6 @@
 #include "sized_export.h"
 #include "encoder.h"
+#include "ff_log.h"
 #include "muxer.h"
 #include "text.h"
 #include <algorithm>
@@ -82,8 +83,8 @@ class SizedVideo {
 public:
     using Sink = std::function<void(const AVPacket*)>;
 
-    SizedVideo(const TrimJob& job, const SizedPlan& plan, bool av1, const std::atomic<bool>& cancel)
-        : src_(job.from), in_(job.in), out_(job.out), plan_(plan), av1_(av1), cancel_(cancel) {}
+    SizedVideo(const TrimJob& job, const SizedPlan& plan, bool av1, const std::atomic<bool>& cancel, const ExportLog& log)
+        : src_(job.from), in_(job.in), out_(job.out), plan_(plan), av1_(av1), cancel_(cancel), log_(log) {}
 
     double start() const { return start_; }     // of the first frame kept; known after a pass
     int64_t frames() const { return frames_; }  // length in output frames
@@ -162,7 +163,7 @@ private:
         cfg.bitrate = rate;
         cfg.prefer = "av1";
         cfg.fromMemory = true;
-        gpu_ = Encoder::open(dev.get(), cfg, [](const std::string&) {});
+        gpu_ = Encoder::open(dev.get(), cfg, [this](const std::string& s) { if (log_) log_(s); });
     }
 
     void openEncoder(int pass, int64_t rate, const std::string& stats) {
@@ -191,7 +192,9 @@ private:
         else if (pass == 1) notes_.clear();
         else x->stats_in = notes_.data();  // stays ours; the encoder only reads it
         const int r = avcodec_open2(x, codec, &o);
+        const std::string unused = unusedOptions(codec->name, o);
         av_dict_free(&o);
+        if (log_ && !unused.empty()) log_(unused);
         ffcheck(r, av1_ ? "open AV1 encoder" : "open x264");
     }
 
@@ -253,6 +256,7 @@ private:
     bool av1_;
     std::string notes_;  // AV1 only: from the first pass, for the second
     const std::atomic<bool>& cancel_;
+    ExportLog log_;
     FfPtr<AVCodecContext> enc_;
     std::unique_ptr<Encoder> gpu_;  // or this one
     FfPtr<SwsContext> sws_;
@@ -330,7 +334,7 @@ void writeFile(const fs::path& to, SizedVideo& video, const SizedPlan& plan, int
 }  // namespace
 
 TrimResult exportSized(const TrimJob& job, int64_t limit, std::atomic<float>& progress, const std::atomic<bool>& cancel,
-                       bool av1) {
+                       bool av1, const ExportLog& log) {
     if (job.out <= job.in) throw std::runtime_error("the end is before the start");
     MediaFile sound(job.from);
     const AVCodecParameters* par = sound.video()->codecpar;
@@ -339,7 +343,7 @@ TrimResult exportSized(const TrimJob& job, int64_t limit, std::atomic<float>& pr
 
     const TempFolder temp;
     const std::string stats = utf8((temp.path / L"pass").native());
-    SizedVideo video(job, *plan, av1, cancel);
+    SizedVideo video(job, *plan, av1, cancel, log);
     video.run(1, plan->videoRate, stats, {}, {}, [&](float p) { progress = p * 0.3f; });
     const double start = video.start(), seconds = double(video.frames()) * plan->every / plan->fps;
 
@@ -381,12 +385,12 @@ TrimResult exportSized(const TrimJob& job, int64_t limit, std::atomic<float>& pr
     return result;
 }
 
-TrimResult exportYouTube(const TrimJob& job, std::atomic<float>& progress, const std::atomic<bool>& cancel) {
+TrimResult exportYouTube(const TrimJob& job, std::atomic<float>& progress, const std::atomic<bool>& cancel, const ExportLog& log) {
     if (job.out <= job.in) throw std::runtime_error("the end is before the start");
     MediaFile sound(job.from);
     const AVCodecParameters* par = sound.video()->codecpar;
     const SizedPlan plan = planYouTube(par->width, par->height, sound.frameRate());
-    SizedVideo video(job, plan, false, cancel);
+    SizedVideo video(job, plan, false, cancel, log);
     // The first picture can be half a frame before the mark.
     ExportAudio audio = oneTrack(job, sound, std::max(0.0, job.in - 0.5 / plan.fps), plan.audioRate, cancel);
 

@@ -1,6 +1,8 @@
 #pragma once
 #include "exporter.h"
+#include <functional>
 #include <optional>
+#include <string>
 
 struct SizedPlan {
     int width = 0, height = 0;
@@ -15,13 +17,16 @@ struct SizedPlan {
 // Nothing if the clip is too long to be worth watching at this size.
 std::optional<SizedPlan> planSized(int width, int height, int fps, int64_t sourceRate, double seconds, int64_t limit, bool av1 = false);
 
+// Gets the encoder that was chosen, why others failed, and warnings. Called on the exporting thread.
+using ExportLog = std::function<void(const std::string&)>;
+
 // The encoder exportSized uses. Always the processor, never the GPU.
 const char* sizedEncoder(bool av1);
 
 // Encodes the trim again so the file stays under limit bytes. Starts exactly at the
 // mark, unlike a lossless trim. The unmuted tracks become one. Throws if cancelled.
 TrimResult exportSized(const TrimJob& job, int64_t limit, std::atomic<float>& progress, const std::atomic<bool>& cancel,
-                       bool av1 = false);
+                       bool av1 = false, const ExportLog& log = {});
 
 // At least 1440 lines, because YouTube gives those its better codecs. At the clip's own rate up to 60 fps,
 // which is all YouTube shows; above that, whole steps of it as in planSized.
@@ -29,4 +34,4 @@ SizedPlan planYouTube(int width, int height, int fps);
 
 // Encodes the trim again on the GPU, in one pass, as planYouTube says. Starts exactly at the
 // mark. The unmuted tracks become one. Throws if cancelled.
-TrimResult exportYouTube(const TrimJob& job, std::atomic<float>& progress, const std::atomic<bool>& cancel);
+TrimResult exportYouTube(const TrimJob& job, std::atomic<float>& progress, const std::atomic<bool>& cancel, const ExportLog& log = {});
