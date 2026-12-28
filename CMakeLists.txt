@@ -100,16 +100,31 @@ file(GLOB FFMPEG_DLLS
 add_custom_command(TARGET ClipsAndSnips POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${FFMPEG_DLLS} $<TARGET_FILE_DIR:ClipsAndSnips>)
 
+# FFmpeg builds name their license files differently (LICENSE, LICENSE.txt, COPYING.GPLv3).
+file(GLOB FFMPEG_LICENSES LIST_DIRECTORIES false CONFIGURE_DEPENDS "${FFMPEG_DIR}/LICENSE*" "${FFMPEG_DIR}/COPYING*")
+if(NOT FFMPEG_LICENSES)
+  message(FATAL_ERROR "No LICENSE* or COPYING* file in ${FFMPEG_DIR}. The app can't be distributed without it.")
+endif()
+# A target of its own, not POST_BUILD: that only runs when the exe is linked again.
+set(NOTICES_DIR "$<TARGET_FILE_DIR:ClipsAndSnips>")
+add_custom_target(notices ALL
+  COMMAND ${CMAKE_COMMAND} -E rm -rf "${NOTICES_DIR}/licenses"
+  COMMAND ${CMAKE_COMMAND} -E make_directory "${NOTICES_DIR}/licenses/FFmpeg" "${NOTICES_DIR}/licenses/Dear ImGui"
+  COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_SOURCE_DIR}/LICENSE" "${CMAKE_SOURCE_DIR}/README.txt" "${NOTICES_DIR}"
+  COMMAND ${CMAKE_COMMAND} -E copy ${FFMPEG_LICENSES} "${NOTICES_DIR}/licenses/FFmpeg"
+  COMMAND ${CMAKE_COMMAND} -E copy "${IMGUI_DIR}/LICENSE.txt" "${NOTICES_DIR}/licenses/Dear ImGui"
+  VERBATIM)
+
 # cmake --build build --config Release --target portable
 set(PORTABLE_DIR "${CMAKE_BINARY_DIR}/portable")
 add_custom_target(portable
   COMMAND ${CMAKE_COMMAND} -E rm -rf "${PORTABLE_DIR}"
-  COMMAND ${CMAKE_COMMAND} -E make_directory "${PORTABLE_DIR}/ClipsAndSnips/licenses"
+  COMMAND ${CMAKE_COMMAND} -E make_directory "${PORTABLE_DIR}/ClipsAndSnips"
   COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:ClipsAndSnips> ${FFMPEG_DLLS} "${PORTABLE_DIR}/ClipsAndSnips"
-  COMMAND ${CMAKE_COMMAND} -E copy "${FFMPEG_DIR}/LICENSE" "${PORTABLE_DIR}/ClipsAndSnips/licenses/FFmpeg.txt"
-  COMMAND ${CMAKE_COMMAND} -E copy "${IMGUI_DIR}/LICENSE.txt" "${PORTABLE_DIR}/ClipsAndSnips/licenses/Dear ImGui.txt"
+  COMMAND ${CMAKE_COMMAND} -E copy "${NOTICES_DIR}/LICENSE" "${NOTICES_DIR}/README.txt" "${PORTABLE_DIR}/ClipsAndSnips"
+  COMMAND ${CMAKE_COMMAND} -E copy_directory "${NOTICES_DIR}/licenses" "${PORTABLE_DIR}/ClipsAndSnips/licenses"
   COMMAND ${CMAKE_COMMAND} -E chdir "${PORTABLE_DIR}" ${CMAKE_COMMAND} -E tar cf ClipsAndSnips-portable.zip --format=zip ClipsAndSnips
-  DEPENDS ClipsAndSnips VERBATIM)
+  DEPENDS ClipsAndSnips notices VERBATIM)
 
 add_executable(fullscreen_window EXCLUDE_FROM_ALL tests/fullscreen_window.cpp)
 target_compile_definitions(fullscreen_window PRIVATE UNICODE _UNICODE NOMINMAX)
