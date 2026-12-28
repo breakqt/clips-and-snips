@@ -32,12 +32,12 @@ Clips and Snips:  https://github.com/breakqt/clips-and-snips
 The FFmpeg DLLs come unmodified from this BtbN build, which is unpacked to
 third_party/ffmpeg when building from source:
 
-Version:          n9.1-63-g97bfcd7fe3-20261227 (win64, GPL, shared)
-FFmpeg commit:    97bfcd7fe358ea076d7a52b2dcd623df140bcfb6
-BtbN release tag: autobuild-2026-12-27-12-42
-BtbN commit:      a205323295fe2ab7b3b7c459c73cd5b025fdce48
-SHA-256 of zip:   8739de8a099a29437e8acee65405875d01a0d5f7293790d735b01c4b028c550b
-Zip:              ffmpeg-n9.1-63-g97bfcd7fe3-win64-gpl-shared-9.1.zip
+Version:          n8.1.3-1018-g945159fc5b-20261130 (win64, GPL, shared)
+FFmpeg commit:    945159fc5ba05803b630b64bfe62ace6d50b85ad
+BtbN release tag: autobuild-2026-11-30-12-45
+BtbN commit:      c749f2e6531ef8ff4b83c5babe7af739d5243aa6
+SHA-256 of zip:   c857d67074b27ebbe31f22aaffea840dbf471d199c141b7fa89f1f18c28c4022
+Zip:              ffmpeg-n8.1.3-1018-g945159fc5b-win64-gpl-shared-8.1.zip
 
 Written offer: for at least three years after you receive a copy of this
 program, you can get the complete corresponding source code for both Clips and
