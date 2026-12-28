@@ -564,7 +564,7 @@ private:
     }
 
     void askClose() {
-        if (MessageBoxW(wnd_, L"An export is still running. Close the window and cancel it?", kAppName,
+        if (MessageBoxW(wnd_, L"Close and cancel the running export?", kAppName,
                         MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES)
             PostQuitMessage(0);
     }
@@ -635,7 +635,7 @@ private:
     // After everything that reads an index again.
     void checkIndex(ClipLibrary& library) {
         if (!library.takeDamaged()) return;
-        problem_ = "The clip index was damaged and has been set aside. Older clips are safe but no longer managed.";
+        problem_ = "The clip index was damaged and set aside. Older clips are safe, but no longer managed.";
         if (tab_ == Tab::Settings) settingsProblem_ = problem_;  // the other isn't shown there
     }
 
@@ -842,7 +842,7 @@ private:
         problem_.clear();
         note_.clear();
         std::string failed;
-        if (std::erase_if(files, [&](const auto& f) { return beingExported(f); })) failed = "The clip that is being exported stays as it is.";
+        if (std::erase_if(files, [&](const auto& f) { return beingExported(f); })) failed = "Skipped the clip being exported.";
         if (!files.empty()) {
             const auto held = letGo(files);
             const auto result = std::tuple(exported_, exportFailed_, exportSaid_);
@@ -851,7 +851,7 @@ private:
             thumbs_->pause(true);
             try {
                 m = move(files);
-                if (m.failed) failed = std::to_string(m.failed) + " clip(s) are in use and stayed where they were.";
+                if (m.failed) failed = std::to_string(m.failed) + " clip(s) in use, not moved.";
             } catch (const std::exception& e) {
                 failed = std::string("Not renamed: ") + e.what();
             }
@@ -1055,9 +1055,9 @@ private:
         const auto p = library.prune(c.storageLimitBytes(), L"", true);
         checkIndex(library);
         if (p.deleted.empty()) return true;
-        const std::wstring text = L"The clips in this folder already use " + wide(gigabytes(library.usage().total)) +
-            L". After the next save, the oldest " + std::to_wstring(p.deleted.size()) +
-            L" unstarred clip(s) or more will be permanently deleted, not moved to the Recycle Bin.\n\n" + question;
+        const std::wstring text = L"This folder already has " + wide(gigabytes(library.usage().total)) +
+            L" of clips. The next save will permanently delete at least the " + std::to_wstring(p.deleted.size()) +
+            L" oldest unstarred clip(s), skipping the Recycle Bin.\n\n" + question;
         return MessageBoxW(wnd_, text.c_str(), kAppName, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
     }
 
@@ -1122,7 +1122,7 @@ private:
     void startRecorder() {
         settingsProblem_.clear();
         if (const winrt::handle other(OpenMutexW(SYNCHRONIZE, FALSE, kRecorderMutex)); other) {
-            settingsProblem_ = "A recorder that this window can't talk to is already running. Close it from its dot in the tray first.";
+            settingsProblem_ = "Another recorder is running that this window can't reach. Exit it from the tray first.";
             return;
         }
         const std::wstring exe = ownExe(), folder = fs::path(exe).parent_path();
@@ -1231,7 +1231,7 @@ private:
         try {
             ClipLibrary::Moved m;
             withRecorderLibrary([&](ClipLibrary& l) { m = l.moveTo(path, name); });
-            if (m.failed) settingsProblem_ = std::to_string(m.failed) + " clip(s) are in use and stayed where they were.";
+            if (m.failed) settingsProblem_ = std::to_string(m.failed) + " clip(s) in use, not moved.";
         } catch (const std::exception& e) {
             settingsProblem_ = std::string("Moving the clips failed: ") + e.what();
         }
@@ -1278,13 +1278,13 @@ private:
         if (w != VK_ESCAPE) {
             const std::wstring text = hk.text();
             if (text.empty()) {
-                hotkeyNote_ = "That key can't be used. Try a letter, a digit or an F key.";
+                hotkeyNote_ = "Can't use that key. Try a letter, digit or F key.";
                 return true;
             }
             try {
                 Hotkey::parse(text);
             } catch (const std::exception&) {  // the one rule text() doesn't cover
-                hotkeyNote_ = "Add Ctrl, Alt or Win, or that key stops working everywhere else.";
+                hotkeyNote_ = "Add Ctrl, Alt or Win, or that key stops working elsewhere.";
                 return true;
             }
             change([&](Config& c) { c.hotkey = text; });
@@ -1521,7 +1521,7 @@ private:
         if (in_ - start < 0.05) return {text, "Starts exactly at your mark."};
         char early[48];
         snprintf(early, sizeof early, " \xC2\xB7 starts %.1f s early", in_ - start);
-        return {text + early, "A lossless cut can only start on a keyframe,\nso it begins a little before your mark."};
+        return {text + early, "Lossless cuts can only start on a keyframe."};
     }
 
     bool anySound() const {
@@ -1567,14 +1567,14 @@ private:
         text += "~" + megabytes(std::min(bytes, limit));
         if (p->quality < 0.7) return {text + " (poor quality)", detail + "A shorter trim helps."};
         if (p->quality < 1.25) return {text + " (soft motion)", detail + "Fast motion will look soft."};
-        if (p->quality < 1.8) return {text + " (slightly soft motion)", detail + "Fast motion will soften a little."};
+        if (p->quality < 1.8) return {text + " (slightly soft)", detail + "Fast motion will soften a little."};
         return {text, detail + "Should look sharp."};
     }
 
     // One line right above the Export button, or two in a narrow panel. The room is always
     // that of the longest forecast, so the buttons stay put while the trim is dragged.
     void drawForecast(const Forecast& forecast) const {
-        const char* longest = "Output: 0000\xC3\x97" "0000 \xC2\xB7 000 fps \xC2\xB7 ~000 MB (slightly soft motion)";
+        const char* longest = "Output: 0000\xC3\x97" "0000 \xC2\xB7 000 fps \xC2\xB7 ~000 MB (slightly soft)";
         const float width = ImGui::GetContentRegionAvail().x;
         const float room = ImGui::CalcTextSize(longest, nullptr, false, width).y;
         const float height = ImGui::CalcTextSize(forecast.first.c_str(), nullptr, false, width).y;
@@ -1650,7 +1650,7 @@ private:
     void drawEditorBar(float right) {
         // The clip stays open for the way back.
         if (ImGui::Button("<  Library")) later_ = [this] { show(Tab::Library); };
-        ImGui::SetItemTooltip("Back to the library. Esc also closes the clip.");
+        ImGui::SetItemTooltip("Back to the library (Esc)");
         ImGui::SameLine();
         if (iconButton("##rail", Icon::Sidebar, railOpen_ ? "Hide the clip list" : "Show the clip list", railOpen_)) railOpen_ = !railOpen_;
         ImGui::SameLine();
@@ -1663,7 +1663,7 @@ private:
         drawTitle(std::max(1.f, all - (room ? wide : 0)));
         ImGui::SameLine();
         ImGui::BeginDisabled(!known);
-        if (iconButton("##star", Icon::Star, starred ? "Remove star (S)" : "Star: never deleted by the storage limit (S)", starred))
+        if (iconButton("##star", Icon::Star, starred ? "Remove star (S)" : "Star: never auto-deleted (S)", starred))
             later_ = [this] { toggleStar(selected_); };
         ImGui::EndDisabled();
         if (!room || !found) return;
@@ -1740,14 +1740,14 @@ private:
         } else {
             ImGui::TextUnformatted(recorderStatus().c_str());
             if (recorder_) {
-                hint("A game is picked up a few seconds after it comes to the front.");
+                hint("Games are picked up a few seconds after you switch to them.");
             } else {
                 const bool starting = nowSec() < startingUntil_;
                 const char* text = starting ? "Starting\xE2\x80\xA6###start" : "Start recorder###start";
                 ImGui::BeginDisabled(starting);
                 if (ImGui::Button(text, {-FLT_MIN, 0})) later_ = [this] { startRecorder(); };
                 ImGui::EndDisabled();
-                hint("It runs in the tray, also after this window is closed.");
+                hint("Keeps running in the tray.");
             }
         }
         if (now.bufferSize) {
@@ -1755,7 +1755,7 @@ private:
             thinBar(float(double(now.bufferUsed) / double(now.bufferSize)));
             ImGui::TextDisabled("%d of %d s  \xC2\xB7  %lld of %lld MB of RAM", now.bufferSeconds, now.bufferKeep, mb(now.bufferUsed), mb(now.bufferSize));
         }
-        if (recorder_) hint("To stop it, right-click its dot in the tray and pick Exit.");
+        if (recorder_) hint("To stop: right-click the tray dot, Exit.");
     }
 
     // As wide as there is room.
@@ -2107,7 +2107,7 @@ private:
             paint(ImVec2{at.x + s / 2, at.y + s / 2}, ImGui::IsItemHovered());
             return pressed;
         };
-        if (i.indexed && icon("star", starAt, i.starred ? "Remove star" : "Star: never deleted by the storage limit", [&](ImVec2 c, bool on) {
+        if (i.indexed && icon("star", starAt, i.starred ? "Remove star" : "Star: never auto-deleted", [&](ImVec2 c, bool on) {
                 if (i.starred || hover) star(dl, c, s * 0.3f, i.starred || on ? kStar : colour, i.starred);
             }))
             clicks.starred = i.file;
@@ -2337,7 +2337,7 @@ private:
         ImGui::BeginDisabled();
         primaryButton("Merge into one clip", {actions, 0});
         ImGui::EndDisabled();
-        ImGui::SetItemTooltip("Not available yet: joining clips still has to be built.");
+        ImGui::SetItemTooltip("Not available yet");
         ImGui::PushStyleVarY(ImGuiStyleVar_FramePadding, std::floor(3 * scale_));
         ImGui::BeginDisabled(!m.indexed);
         if (ImGui::Button(m.unstar() ? "Remove stars###star" : "Star###star")) starMarked();
@@ -2596,9 +2596,9 @@ private:
             int64_t bytes = 0;
             for (const auto& i : discard_.clips) bytes += i.bytes;
             ImGui::TextWrapped("%s in total", megabytes(bytes).c_str());
-            if (starred) ImGui::TextWrapped("Starred clips among them: %d", int(starred));
+            if (starred) ImGui::TextWrapped("%d starred", int(starred));
         }
-        if (discard_.skipped) ImGui::TextWrapped("1 clip is being exported and will be skipped.");
+        if (discard_.skipped) ImGui::TextWrapped("Skipping 1 clip that is being exported.");
         ImGui::PopStyleColor();
 
         ImGui::Dummy({0, std::floor(4 * scale_)});
@@ -2738,7 +2738,7 @@ private:
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::floor(std::max(0.f, room - wide)));
         const ImVec2 at = ImGui::GetCursorScreenPos();
         ImGui::Dummy({wide - gap, ImGui::GetFrameHeight()});
-        ImGui::SetItemTooltip("What the trim keeps: %s to %s.\nI and O set the start and end to the picture that shows.", timestamp(in_).c_str(), timestamp(out_).c_str());
+        ImGui::SetItemTooltip("Trim: %s to %s\nI / O: start or end it here", timestamp(in_).c_str(), timestamp(out_).c_str());
         float x = at.x;
         for (const auto& [name, value] : parts) {
             const float y = at.y + ImGui::GetStyle().FramePadding.y;
@@ -2759,15 +2759,14 @@ private:
                               "Left / Right: one second\n"
                               ", / . : one frame\n"
                               "I / O: start or end the trim here\n"
-                              "Home / End: go to the start or end of the trim\n"
+                              "Home / End: go to trim start or end\n"
                               "S: star the clip\n"
                               "Ctrl+Shift+S: save the export as\n"
                               "Esc: close the clip\n"
-                              "Shift while dragging a handle: slower\n"
-                              "Double-click inside the trim: reset it\n"
-                              "Double-click a volume or the zoom: reset it\n"
+                              "Shift+drag a handle: slower\n"
+                              "Double-click trim, volume or zoom: reset\n"
                               "Wheel on the timeline: zoom\n"
-                              "Shift+wheel: move along");
+                              "Shift+wheel: scroll");
     }
 
     // The whole clip, however far the timeline is zoomed in. Click or drag to go there.
@@ -2944,15 +2943,15 @@ private:
             return pressed;
         };
         if (mix) {
-            if (toggle("M", mute, muted, true, muted ? "Unmute the preview" : "Mute the preview. Exports aren't affected.")) {
+            if (toggle("M", mute, muted, true, muted ? "Unmute the preview" : "Mute the preview only")) {
                 silent_ = !silent_;
                 player_->setVolume(silent_ ? 0 : volume_);
             }
             if (toggle("S", solo, false, solo_ >= 0, "End solo: hear all tracks again") && solo_ >= 0) toggleSolo(size_t(solo_));
         } else {
             const bool alone = solo_ == r.track;
-            if (toggle("M", mute, muted, true, muted ? "Unmute, in the preview and the export" : "Mute, in the preview and the export")) setMuted(track, !muted);
-            if (toggle("S", solo, alone, tracks.size() > 1, alone ? "End solo" : "Solo: mute all other tracks, in the preview and the export")) toggleSolo(track);
+            if (toggle("M", mute, muted, true, muted ? "Unmute, also in the export" : "Mute, also in the export")) setMuted(track, !muted);
+            if (toggle("S", solo, alone, tracks.size() > 1, alone ? "End solo" : "Solo, also in the export")) toggleSolo(track);
         }
 
         const float from = solo + size + std::floor(8 * scale_), room = left + width - from;
@@ -2963,7 +2962,7 @@ private:
         slider("##volume", &percent, 0, mix ? 100 : 200, "%d%%", 0, nullptr, room);
         if (sliderReset()) percent = 100;
         ImGui::EndDisabled();
-        ImGui::SetItemTooltip("%s", mix ? "Preview volume only. Exports aren't affected." : "For the preview and the export. At 100% the sound isn't touched.");
+        ImGui::SetItemTooltip("%s", mix ? "Preview only" : "Preview and export. 100% = unchanged.");
         if (percent != before) {
             if (mix) {
                 volume_ = float(percent) / 100;
@@ -3017,7 +3016,7 @@ private:
         const std::string length = clock(out_ - in_);
         ImGui::SameLine(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(length.c_str()).x);
         ImGui::TextDisabled("%s", length.c_str());
-        ImGui::SetItemTooltip("What the trim keeps");
+        ImGui::SetItemTooltip("Trimmed length");
         ImGui::PushStyleVarY(ImGuiStyleVar_ItemSpacing, spacing.y + std::floor(air / 2));
 
         const auto& tracks = player_->tracks();
@@ -3032,9 +3031,9 @@ private:
             if (const auto v = number("##exportLimit", cfg_.exportLimitMB, {10, 20, 50, 100}, "%g MB"))
                 later_ = [this, mb = *v] { change([mb](Config& c) { c.exportLimitMB = mb; }); };
         }
-        if (exportChoice("YouTube", "1440p, for a better codec there", preset_ == Preset::YouTube, air)) preset_ = Preset::YouTube;
+        if (exportChoice("YouTube", "1440p, for a better codec", preset_ == Preset::YouTube, air)) preset_ = Preset::YouTube;
         const bool custom = preset_ == Preset::Original || preset_ == Preset::Compressed;
-        if (exportChoice("Custom", "Lossless, or compressed to a size", custom, air) && !custom) preset_ = compress_ ? Preset::Compressed : Preset::Original;
+        if (exportChoice("Custom", "Lossless, or a size limit", custom, air) && !custom) preset_ = compress_ ? Preset::Compressed : Preset::Original;
         if (preset_ == Preset::Original || preset_ == Preset::Compressed) {
             compress_ = either("Lossless", "Compress", preset_ == Preset::Compressed);
             preset_ = compress_ ? Preset::Compressed : Preset::Original;
@@ -3046,8 +3045,8 @@ private:
                 ImGui::BeginDisabled(unmuted < 2);
                 checkbox("Keep separate tracks", &separate_);
                 ImGui::EndDisabled();
-                ImGui::SetItemTooltip("Off: one track with everything that isn't muted.\n"
-                                      "On: the same, followed by each track on its own\nas it was recorded, for editing.");
+                ImGui::SetItemTooltip("Off: one mix of the unmuted tracks.\n"
+                                      "On: also each track as recorded, for editing.");
             }
         }
 
@@ -3530,8 +3529,8 @@ private:
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::floor((all - width) / 2));
         ImGui::BeginChild("form", {width, 0}, ImGuiChildFlags_AutoResizeY);
         if (!configProblem_.empty())
-            warning("config.json can't be used, so nothing can be changed here: " + configProblem_ +
-                    ". Fix it with \"Open config.json\" under Advanced, or delete the file.");
+            warning("Settings are locked, config.json has an error: " + configProblem_ +
+                    ". Fix it under Advanced, or delete the file.");
         if (!settingsProblem_.empty()) warning(settingsProblem_);
         ImGui::BeginDisabled(!configProblem_.empty());
         card("recorder card", [&] { section("Recorder", true, [&] { drawRecorderSection(); }); });
@@ -3591,7 +3590,7 @@ private:
 
             ImGui::TableNextColumn();
             label("Save hotkey");
-            const char* prompt = "Press the new keys, or Esc";
+            const char* prompt = "Press keys, or Esc";
             const ImVec2 keys{ImGui::CalcTextSize(prompt).x + ImGui::GetStyle().FramePadding.x * 2, 0};  // the same for both
             if (listening_) {
                 if (activeButton(prompt, keys)) listening_ = false;
@@ -3606,7 +3605,7 @@ private:
             if (checkbox("Start with Windows", &start)) startWithWindows(start);
             ImGui::SetItemTooltip("Minimized to the tray.");
             if (cfg_.startWithWindows && startupBlocked_)
-                warning("Windows has this switched off. Turn Clips and Snips on under Startup apps in Task Manager.");
+                warning("Blocked by Windows. Turn it on in Task Manager, Startup apps.");
         });
     }
 
@@ -3618,10 +3617,10 @@ private:
             ImGui::BeginDisabled(!recorder_);
             label("Record");
             const std::string title = now.title.empty() ? utf8(fs::path(now.path).filename()) : shortened(now.title, 60);
-            const std::string shown = !active ? "Automatic (games only)" : (now.manual ? "" : "Automatic: ") + title;
+            const std::string shown = !active ? "Any game" : (now.manual ? "" : "Automatic: ") + title;
             if (ImGui::BeginCombo("##window", shown.c_str(), ImGuiComboFlags_HeightLarge)) {
                 if (ImGui::IsWindowAppearing()) refreshWindows();
-                if (listRow("Automatic (games only)", !now.manual) && now.manual) capture(nullptr);
+                if (listRow("Any game", !now.manual) && now.manual) capture(nullptr);
                 ImGui::Separator();
                 for (size_t i = 0; i < windows_.size(); ++i) {
                     const Win& w = windows_[i];
@@ -3645,18 +3644,18 @@ private:
         ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::BeginDisabled(path.empty() || cfg_.ignores(path));
-        if (ImGui::Button("Ignore this app")) later_ = [this, path] { ignoreApp(path); };
+        if (ImGui::Button("Ignore")) later_ = [this, path] { ignoreApp(path); };
         ImGui::EndDisabled();
         drawIgnored();
 
         pairs("switches", [&] {
             ImGui::TableNextColumn();
             bool pause = cfg_.pauseWhenMinimized;
-            if (checkbox("Pause recording when game is minimized", &pause)) change([&](Config& c) { c.pauseWhenMinimized = pause; });
-            ImGui::SetItemTooltip("A pause keeps the buffer, and clips skip the time in between.");
+            if (checkbox("Pause when minimized", &pause)) change([&](Config& c) { c.pauseWhenMinimized = pause; });
+            ImGui::SetItemTooltip("Keeps the buffer. Clips skip the paused time.");
             ImGui::TableNextColumn();
             bool chime = cfg_.saveSound;
-            if (checkbox("Play a sound when a clip is saved", &chime)) change([&](Config& c) { c.saveSound = chime; });
+            if (checkbox("Sound on save", &chime)) change([&](Config& c) { c.saveSound = chime; });
         });
     }
 
@@ -3668,10 +3667,10 @@ private:
         if (!ImGui::BeginPopupModal("rename", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) return;
         const Naming what = rename_.what;
         const size_t count = rename_.files.size();
-        if (what == Naming::App) ImGui::TextWrapped("File clips from %s under this game, now and from now on:", utf8(fs::path(rename_.path).filename()).c_str());
+        if (what == Naming::App) ImGui::TextWrapped("Game name for clips from %s:", utf8(fs::path(rename_.path).filename()).c_str());
         else if (what == Naming::Clip) ImGui::TextUnformatted("New name for this clip:");
         else if (what == Naming::Clips) ImGui::TextUnformatted(count == 1 ? "File this clip under:" : ("File these " + std::to_string(count) + " clips under:").c_str());
-        else ImGui::TextWrapped("New name for %s, or another game to merge it with:", utf8(rename_.from).c_str());
+        else ImGui::TextWrapped("Rename %s, or merge it into:", utf8(rename_.from).c_str());
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         const float arrow = ImGui::GetFrameHeight(), gap = ImGui::GetStyle().ItemSpacing.x;
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - (rename_.games.empty() ? 0 : arrow + gap));
@@ -3687,7 +3686,7 @@ private:
         }
         if (what == Naming::App) {
             ImGui::BeginDisabled(!rename_.existing);
-            ImGui::Checkbox(("Also move existing clips from this app (" + std::to_string(rename_.existing) + ")").c_str(), &rename_.move);
+            ImGui::Checkbox(("Also move existing clips (" + std::to_string(rename_.existing) + ")").c_str(), &rename_.move);
             ImGui::EndDisabled();
         } else if (what == Naming::Game && !rename_.apps.empty()) {
             const size_t apps = rename_.apps.size();
@@ -3754,7 +3753,7 @@ private:
         part(-12, -3, kMauve);
         part(-3, 0, kText);
         ImGui::Dummy(size);
-        if (!level) ImGui::SetItemTooltip("Moves while a game is being recorded.");
+        if (!level) ImGui::SetItemTooltip("Only while recording");
     }
 
     // The slider and meter of track n: 0 = the PC's sound, 1 = the microphone.
@@ -3790,12 +3789,12 @@ private:
             const char* about;
         };
         static constexpr Source kSources[] = {
-            {L"system", "System", {true, true, true}, "Everything you hear is recorded."},
-            {L"game", "Game only", {true, false, false}, "Voice chat is left out too.\nOn older versions of Windows 10 this can be silent."},
+            {L"system", "System", {true, true, true}, "Everything you hear"},
+            {L"game", "Game only", {true, false, false}, "No voice chat.\nCan be silent on older Windows 10."},
             {L"game+discord", "Game + Discord", {true, true, false},
-             "Discord gets its own track, with any stream you watch inside Discord.\nOn older versions of Windows 10 this can be silent."},
-            {L"none", "None", {false, false, false}, "Clips have no PC sound."}};
-        static constexpr const char* kHeads[] = {"Game", "Discord", "Browser and streams"};
+             "Discord on its own track, streams in it included.\nCan be silent on older Windows 10."},
+            {L"none", "None", {false, false, false}, "No PC sound"}};
+        static constexpr const char* kHeads[] = {"Game", "Discord", "Everything else"};
         const float all = ImGui::GetContentRegionAvail().x, line = ImGui::GetTextLineHeight(), high = std::floor(line + 10 * scale_);
         const float middles[] = {all * 0.42f, all * 0.6f, all * 0.83f};
         ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -3828,7 +3827,7 @@ private:
         drawSources();
         bool mic = cfg_.microphone != L"none";
         if (mic) lastMic_ = cfg_.microphone;
-        if (checkbox("Record my mic on its own track", &mic)) change([&](Config& c) { c.microphone = mic ? lastMic_ : L"none"; });
+        if (checkbox("Record mic (own track)", &mic)) change([&](Config& c) { c.microphone = mic ? lastMic_ : L"none"; });
     }
 
     // The microphone's part only while it is recorded.
@@ -3848,7 +3847,7 @@ private:
                 if (const auto v = choice("##mic", cfg_.microphone, mics)) change([&](Config& c) { c.microphone = *v; });
             });
         }
-        hint("Volume changes apply within a second, to what is recorded from then on.");
+        hint("Volume changes only affect new recording.");
     }
 
     void drawVideoSection() {
@@ -3859,11 +3858,11 @@ private:
             ImGui::BeginDisabled();
             if (ImGui::BeginCombo("##resolution", "Same as game")) ImGui::EndCombo();
             ImGui::EndDisabled();
-            ImGui::SetItemTooltip("Clips are always as large as the game's picture.\nOther sizes aren't available yet.");
+            ImGui::SetItemTooltip("Other sizes aren't available yet");
             ImGui::TableNextColumn();
             ImGui::BeginDisabled(!cfg_.encoder.empty());  // a chosen encoder has its own codec
             label("Codec");
-            if (const auto v = choice("##codec", cfg_.recordCodec, {{L"h264", "H.264"}, {L"av1", "AV1, if the GPU can"}}))
+            if (const auto v = choice("##codec", cfg_.recordCodec, {{L"h264", "H.264"}, {L"av1", "AV1 if supported"}}))
                 change([&](Config& c) { c.recordCodec = *v; });
             ImGui::EndDisabled();
             ImGui::TableNextColumn();
@@ -3877,7 +3876,7 @@ private:
             bitrateHeld_ = ImGui::IsItemActive();
             // Once it is let go, as for the length above.
             if (ImGui::IsItemDeactivatedAfterEdit() && bitrate_ != cfg_.bitrateMbps) change([&](Config& c) { c.bitrateMbps = bitrate_; });
-            ImGui::SetItemTooltip("All the way left: automatic, from the size of the game's picture.");
+            ImGui::SetItemTooltip("Far left: automatic, by resolution");
             ImGui::TableNextColumn();
             label("Frame rate");
             if (const auto v = number("##fps", cfg_.fps, {30, 60, 120}, "%g fps")) change([&](Config& c) { c.fps = int(std::clamp(*v, 0.0, 1e6)); });
@@ -3890,7 +3889,7 @@ private:
             if (const auto v = choice("##encoder", cfg_.encoder, {{L"", "Automatic"}, {L"libx264", "Processor (libx264)"}}))
                 change([&](Config& c) { c.encoder = *v; });
         });
-        hint("Changing these, the replay length or the sound sources while a game is being recorded starts its buffer over.");
+        hint("Changing these, replay length or sound sources mid-game restarts the buffer.");
     }
 
     void drawFilesSection() {
@@ -3907,10 +3906,10 @@ private:
         if (ImGui::Button("Open")) later_ = [f = wide(storage_.folder)] { ShellExecuteW(nullptr, L"open", f.c_str(), nullptr, nullptr, SW_SHOWNORMAL); };
         ImGui::SameLine();
         if (ImGui::Button(other)) later_ = [this] { pickFolder(); };
-        ImGui::SetItemTooltip("For new clips only. Existing clips stay in the old folder and leave the library view.");
+        ImGui::SetItemTooltip("Existing clips stay in the old folder and leave the library.");
         if (!cfg_.clipFolder.empty()) {
             const fs::path wanted = (file_.path().parent_path() / cfg_.clipFolder).lexically_normal();
-            if (utf8(wanted.native()) != storage_.folder) warning(utf8(wanted.native()) + " isn't available, so clips go here until it is.");
+            if (utf8(wanted.native()) != storage_.folder) warning(utf8(wanted.native()) + " isn't available. Using this folder for now.");
         }
 
         pairs("files", [&] {
@@ -3918,7 +3917,7 @@ private:
             label("Storage limit");
             if (const auto v = number("##limit", cfg_.storageLimitGB, {0, 10, 25, 50, 100, 250, 500}, "%g GB", "Off (never delete)"))
                 later_ = [this, gb = *v] { setLimit(gb); };
-            ImGui::SetItemTooltip("With a limit, the oldest unstarred clips are deleted to stay under it.\nExports and other files don't count.");
+            ImGui::SetItemTooltip("Over the limit, the oldest unstarred clips are deleted.\nExports and other files don't count.");
             const int64_t limit = cfg_.storageLimitBytes(), used = storage_.clips.total;
             if (limit > 0 && used > limit) warning("Over the limit by " + gigabytes(used - limit) + ".");
             ImGui::TableNextColumn();
@@ -3931,7 +3930,7 @@ private:
             if (const auto v = number("##exportLimit", cfg_.exportLimitMB, {10, 20, 50, 100}, "%g MB")) change([&](Config& c) { c.exportLimitMB = *v; });
             ImGui::TableNextColumn();
             bool copy = cfg_.copyAfterExport;
-            if (checkbox("Copy Discord exports to clipboard", &copy)) change([&](Config& c) { c.copyAfterExport = copy; });
+            if (checkbox("Copy Discord exports", &copy)) change([&](Config& c) { c.copyAfterExport = copy; });
         });
     }
 
@@ -3941,7 +3940,7 @@ private:
             ImGui::TableNextColumn();
             label("Discord codec");
             if (const auto v = choice("##exportCodec", cfg_.exportCodec, {{L"h264", "H.264"}, {L"av1", "AV1"}})) change([&](Config& c) { c.exportCodec = *v; });
-            ImGui::SetItemTooltip("AV1 is sharper at the same size, but some older phones and PCs can't play it.");
+            ImGui::SetItemTooltip("AV1 is sharper, but some older devices can't play it.");
             if (!cfg_.clipFolder.empty()) {
                 ImGui::TableNextColumn();
                 label("Clips folder");
@@ -3975,7 +3974,7 @@ private:
             if (listRow("Another program\xE2\x80\xA6", false)) later_ = [this] { pickIgnored(); };
             ImGui::EndCombo();
         }
-        ImGui::SetItemTooltip("These are never recorded, unless you pick their window yourself.");
+        ImGui::SetItemTooltip("Never recorded, unless you pick the window yourself.");
         for (const auto& a : cfg_.apps) {
             if (!a.ignore) continue;
             ImGui::PushID(utf8(a.exe).c_str());

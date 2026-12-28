@@ -306,7 +306,7 @@ private:
         else log("hotkey: no raw input, error " + std::to_string(GetLastError()));
         if (!registered)
             notify(L"Another program already uses " + cfg_.hotkey +
-                   (raw ? L". Clips and Snips still saves clips with it, but the other program may react too."
+                   (raw ? L". It still saves clips, but both may react."
                         : L". Choose another hotkey in Settings."));
     }
 
@@ -374,7 +374,7 @@ private:
     // After everything that reads the index again.
     void checkIndex() {
         if (library_ && library_->takeDamaged())
-            notify(L"The clip index was damaged and has been set aside. Older clips are safe but no longer managed.");
+            notify(L"The clip index was damaged and set aside. Older clips are safe, but no longer managed.");
     }
 
     // ---- recording
@@ -432,8 +432,8 @@ private:
         };
         hooks.softwareEncoder = [this, notice = hooks.notice] {
             if (std::exchange(toldSoftware_, true)) return;
-            notice("No graphics card encoder works, so the processor records instead (x264, at most 1080p). "
-                   "Games may run slower. Details are in ClipsAndSnips.log.");
+            notice("No GPU encoder works, so the CPU is recording (1080p at most). "
+                   "Games may run slower. See ClipsAndSnips.log.");
         };
         hooks.takeSave = [this] { return saveWanted_.exchange(false); };
         hooks.newClip = [this, clip] {
@@ -536,7 +536,7 @@ private:
             resume_ = was;
             const bool often = interruptions_.size() > 3;
             resumeAt_ = now + (often ? kRetryAfter : 2);
-            if (often) notify(was.game + L" keeps being interrupted. Trying again in 30 s; details are in ClipsAndSnips.log.");
+            if (often) notify(was.game + L" keeps being interrupted. Retrying in 30 s. See ClipsAndSnips.log.");
         }
         log("stopped recording " + utf8(was.game));
         if (const auto next = std::exchange(next_, std::nullopt); next && IsWindow(next->hwnd)) startRecording(*next);
@@ -652,7 +652,7 @@ private:
     void onSaved(const SavedClip& c) {
         if (c.file.empty()) {
             if (cfg_.saveSound) playFailed();
-            notify(L"The clip was not saved. Details are in ClipsAndSnips.log.");
+            notify(L"Clip not saved. See ClipsAndSnips.log.");
             return;
         }
         if (cfg_.saveSound) playSaved();
@@ -678,7 +678,7 @@ private:
             notify(L"Starred clips alone use " + gigabytes(u.starred) + L", over the limit of " + gigabytes(limit) +
                    L". Nothing was deleted.");
         else if (over && !toldOver_)
-            notify(L"Clips use " + gigabytes(u.total) + L", over the limit, with nothing left that may be deleted.");
+            notify(L"Clips use " + gigabytes(u.total) + L", over the limit, and none can be deleted.");
         toldOver_ = over;
     }
 
@@ -794,7 +794,7 @@ private:
             notify(wide(*std::unique_ptr<std::string>(reinterpret_cast<std::string*>(l))));
             return 0;
         case WM_FALLBACK:
-            notify(L"The chosen clip folder isn't available. Clips go to your Videos folder until it is.");
+            notify(L"Clip folder not available. Using your Videos folder for now.");
             return 0;
         case WM_ENDSESSION:
             if (w) shutdown();
@@ -882,7 +882,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         return runBrowser(inst, show, __argc > 2 ? __wargv[2] : L"");
     const winrt::handle once(CreateMutexW(nullptr, TRUE, kRecorderMutex));
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        MessageBoxW(nullptr, L"Clips and Snips is already running. Look for its dot in the tray, next to the clock.", kAppName, MB_ICONINFORMATION);
+        MessageBoxW(nullptr, L"Already running. Look for the dot in the tray.", kAppName, MB_ICONINFORMATION);
         return 0;
     }
     // Windows 11 slows down programs without a visible window. The recorder can't have that.

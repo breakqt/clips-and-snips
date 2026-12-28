@@ -132,19 +132,19 @@ ReplayMemory replayMemory(double bitRate, int seconds, size_t limit) {
     try {
         const RingSize ring = ringSizeFor(int64_t(bitRate), seconds, limit);
         const double size = double(ring.bytes);
-        snprintf(text, sizeof text, size < (1 << 30) ? "About %.0f MB of RAM at %.0f Mbps, while a game is recorded." : "About %.1f GB of RAM at %.0f Mbps, while a game is recorded.",
+        snprintf(text, sizeof text, size < (1 << 30) ? "About %.0f MB of RAM at %.0f Mbps" : "About %.1f GB of RAM at %.0f Mbps",
                  size / (size < (1 << 30) ? 1 << 20 : 1 << 30), bitRate / 1e6);
         m.about = text;
         if (ring.keep < seconds) {
-            snprintf(text, sizeof text, "Only %d s fit in %.1f GB at this bitrate. Lower it for longer clips.", ring.keep, gb);
+            snprintf(text, sizeof text, "Only %d s fit in %.1f GB. Lower the bitrate for more.", ring.keep, gb);
             m.warning = text;
         }
     } catch (const std::exception&) {
-        snprintf(text, sizeof text, "Not even 5 s fit in %.1f GB at this bitrate. Lower it.", gb);
+        snprintf(text, sizeof text, "Not even 5 s fit in %.1f GB. Lower the bitrate.", gb);
         m.warning = text;
     }
     if (seconds > 300) {
-        snprintf(text, sizeof text, "A long replay can reserve up to %.1f GB of RAM, which the game then can't use.", gb);
+        snprintf(text, sizeof text, "Long replays can take up to %.1f GB of RAM from the game.", gb);
         m.notice = text;
     }
     return m;

@@ -182,30 +182,30 @@ static void memory() {
     CHECK(minute.keep == 60 && minute.bytes == size_t(5'250'000) * 63);
     CHECK(std::abs(rateOfBuffer(int64_t(minute.bytes), minute.keep) - 30e6) < 1);
     const ReplayMemory normal = replayMemory(30e6, 60, full);
-    SAME(normal.about, "About 315 MB of RAM at 30 Mbps, while a game is recorded.");
+    SAME(normal.about, "About 315 MB of RAM at 30 Mbps");
     SAME(normal.warning, "");
     SAME(normal.notice, "");
 
     // The notice alone: long, but it fits.
     SAME(replayMemory(30e6, 300, full).notice, "");
     const ReplayMemory longer = replayMemory(30e6, 301, full);
-    SAME(longer.about, "About 1.5 GB of RAM at 30 Mbps, while a game is recorded.");
+    SAME(longer.about, "About 1.5 GB of RAM at 30 Mbps");
     SAME(longer.warning, "");
-    SAME(longer.notice, "A long replay can reserve up to 4.0 GB of RAM, which the game then can't use.");
+    SAME(longer.notice, "Long replays can take up to 4.0 GB of RAM from the game.");
 
     // Too long for a quarter of 8 GB: shortened, and it says so.
     const RingSize cut = ringSizeFor(30'000'000, 600, quarter);
     CHECK(cut.keep == 406 && cut.bytes <= quarter);
     const ReplayMemory shorter = replayMemory(30e6, 600, quarter);
-    SAME(shorter.about, "About 2.0 GB of RAM at 30 Mbps, while a game is recorded.");
-    SAME(shorter.warning, "Only 406 s fit in 2.0 GB at this bitrate. Lower it for longer clips.");
-    SAME(shorter.notice, "A long replay can reserve up to 2.0 GB of RAM, which the game then can't use.");
+    SAME(shorter.about, "About 2.0 GB of RAM at 30 Mbps");
+    SAME(shorter.warning, "Only 406 s fit in 2.0 GB. Lower the bitrate for more.");
+    SAME(shorter.notice, "Long replays can take up to 2.0 GB of RAM from the game.");
     SAME(replayMemory(30e6, 406, quarter).warning, "");
     CHECK(!replayMemory(30e6, 407, quarter).warning.empty());
 
     const ReplayMemory none = replayMemory(10e9, 60, full);
     SAME(none.about, "");
-    SAME(none.warning, "Not even 5 s fit in 4.0 GB at this bitrate. Lower it.");
+    SAME(none.warning, "Not even 5 s fit in 4.0 GB. Lower the bitrate.");
 }
 
 // ---- several clips at once

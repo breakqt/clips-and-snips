@@ -155,8 +155,8 @@ void CaptureSwitch::onDdaLoss(double now) {
         log_("WARNING: Windows keeps revoking fullscreen capture. Pausing it for 30 s; "
              "the video will freeze unless the game runs borderless.");
         if (notice_)
-            notice_("Windows keeps revoking fullscreen capture, so it is paused for 30 s. "
-                    "The video will freeze unless the game runs borderless.");
+            notice_("Windows keeps blocking fullscreen capture. Paused for 30 s. "
+                    "Video will freeze unless the game runs borderless.");
         return;
     }
     ddaRetryAt_ = now + (losses_.size() < 5 ? 0.05 : 0.5);
@@ -213,8 +213,8 @@ void CaptureSwitch::onWgcFail(double now) {
     if (wgcFails_ != kWgcFailLimit) return;
     log_("WARNING: WGC failed " + std::to_string(wgcFails_) + " times in a row, still retrying: " + wgc_.whyNot());
     if (notice_)
-        notice_("Window capture keeps failing, so no new video is being recorded. "
-                "Still retrying; details are in ClipsAndSnips.log.");
+        notice_("Capture keeps failing, so nothing new is being recorded. "
+                "Still retrying. See ClipsAndSnips.log.");
 }
 
 bool CaptureSwitch::tickWgc(Converter& conv, double now) {
