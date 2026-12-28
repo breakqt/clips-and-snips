@@ -47,7 +47,8 @@ static constexpr ImU32 kWindow = IM_COL32(0x26, 0x22, 0x2f, 255), kPanel = IM_CO
                        kText = IM_COL32(0xd8, 0xd4, 0xf2, 255), kMauve = IM_COL32(0xbd, 0xb5, 0xca, 255),
                        kTaupe = IM_COL32(0xa2, 0x95, 0x87, 255), kBrown = IM_COL32(0x84, 0x6c, 0x5b, 255),
                        // Darker, as white text on a lighter brown would be hard to read.
-                       kBrownHover = IM_COL32(0x77, 0x5f, 0x50, 255), kBrownActive = IM_COL32(0x6a, 0x54, 0x47, 255);
+                       kBrownHover = IM_COL32(0x77, 0x5f, 0x50, 255), kBrownActive = IM_COL32(0x6a, 0x54, 0x47, 255),
+                       kTan = IM_COL32(0xd0, 0xa8, 0x78, 255);  // what a slider is filled with
 static constexpr ImU32 kProblem = IM_COL32(240, 138, 138, 255), kStar = IM_COL32(255, 200, 60, 255),
                        kStarBadge = IM_COL32(0xd2, 0xb0, 0x6a, 255), kRecording = IM_COL32(0xc8, 0x6b, 0x6b, 255);
 // Over what the trim leaves out. Darker than the timeline's rows, so that it also shows where they are empty.
@@ -3296,8 +3297,9 @@ private:
     // ImGui's slider with its own drawing hidden: a slim bar, filled up to the thumb, and the value on
     // its right. The value is only drawn, so the slider is still the last item for the caller.
     // shown: drawn in place of the value. width: 0 = all there is. widest: the longest value there can be.
+    // unset: the value isn't a place on the bar, so the bar is dim and has no thumb until it is dragged.
     void slider(const char* id, int* v, int min, int max, const char* format, ImGuiSliderFlags flags = 0, const char* shown = nullptr,
-                float width = 0, const char* widest = "600 s") const {
+                float width = 0, const char* widest = "600 s", bool unset = false) const {
         char text[32];
         const float room = sliderRoom(widest);
         const bool typing = ImGui::TempInputIsActive(ImGui::GetID(id));  // after a Ctrl+click
@@ -3322,8 +3324,10 @@ private:
         const float t = flags & ImGuiSliderFlags_Logarithmic ? std::log(float(*v) / float(min)) / std::log(float(max) / float(min))
                                                              : float(*v - min) / float(max - min);
         const float x = a.x + 2 + grab / 2 + (inner - grab) * std::clamp(t, 0.f, 1.f), y = (a.y + b.y) / 2, half = 3 * scale_;
-        dl->AddRectFilled({a.x, y - half}, {b.x, y + half}, ImGui::GetColorU32(kPanelActive), half);
-        dl->AddRectFilled({a.x, y - half}, {x, y + half}, ImGui::GetColorU32(kTaupe), half);
+        const bool dim = unset && !ImGui::IsItemActive();
+        dl->AddRectFilled({a.x, y - half}, {b.x, y + half}, ImGui::GetColorU32(kPanelActive, dim ? 0.5f : 1.f), half);
+        if (dim) return;
+        dl->AddRectFilled({a.x, y - half}, {x, y + half}, ImGui::GetColorU32(kTan), half);
         const bool lit = ImGui::IsItemActive() || ImGui::IsItemHovered();
         dl->AddCircleFilled({x, y}, 6 * scale_, ImGui::GetColorU32(lit ? kText : kMauve));
     }
@@ -3335,16 +3339,24 @@ private:
         return true;
     }
 
-    // ImGui's checkbox with a smaller mark, as its own nearly touches the box.
-    static bool checkbox(const char* text, bool* v) {
-        ImGui::PushStyleColor(ImGuiCol_CheckMark, IM_COL32_BLACK_TRANS);
+    // ImGui's checkbox with its own box hidden: a smaller one, in a row as high as a button's.
+    bool checkbox(const char* text, bool* v) const {
+        const float box = std::floor(18 * scale_), gap = std::floor(8 * scale_), high = ImGui::GetFrameHeight();
+        // ImGui puts the text this far after a box as wide as the row is high.
+        ImGui::PushStyleVarX(ImGuiStyleVar_ItemInnerSpacing, box + gap - high);
+        for (const ImGuiCol c : {ImGuiCol_FrameBg, ImGuiCol_FrameBgHovered, ImGuiCol_FrameBgActive, ImGuiCol_CheckboxSelectedBg,
+                                 ImGuiCol_Border, ImGuiCol_CheckMark})
+            ImGui::PushStyleColor(c, IM_COL32_BLACK_TRANS);
         const bool pressed = ImGui::Checkbox(text, v);
-        ImGui::PopStyleColor();
-        if (*v) {
-            const ImVec2 p = ImGui::GetItemRectMin();
-            const float box = ImGui::GetFrameHeight(), pad = std::floor(box * 0.28f);
-            ImGui::RenderCheckMark(ImGui::GetWindowDrawList(), {p.x + pad, p.y + pad}, ImGui::GetColorU32(ImGuiCol_CheckMark), box - pad * 2);
-        }
+        ImGui::PopStyleColor(6);
+        ImGui::PopStyleVar();
+
+        const bool hover = ImGui::IsItemHovered();
+        const ImVec2 p = ImGui::GetItemRectMin(), a{p.x, p.y + std::floor((high - box) / 2)};
+        const ImGuiCol fill = hover && ImGui::IsItemActive() ? ImGuiCol_FrameBgActive : hover ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg;
+        ImGui::RenderFrame(a, {a.x + box, a.y + box}, ImGui::GetColorU32(fill), true, 4 * scale_);
+        const float pad = std::floor(box * 0.24f);
+        if (*v) ImGui::RenderCheckMark(ImGui::GetWindowDrawList(), {a.x + pad, a.y + pad}, ImGui::GetColorU32(ImGuiCol_CheckMark), box - pad * 2);
         return pressed;
     }
 
@@ -3392,12 +3404,14 @@ private:
         return picked && *picked != now ? picked : std::nullopt;
     }
 
-    // The name on the left, its controls on the right. framed: they start with a box or a button, not with text.
+    // The name on the left, its controls on the right, or below it where it is narrow.
+    // framed: they start with a box or a button, not with text.
     template <class Draw>
     void section(const char* name, bool framed, Draw&& draw) const {
-        if (framed) ImGui::AlignTextToFramePadding();
+        const bool beside = ImGui::GetContentRegionAvail().x >= 600 * scale_;
+        if (framed && beside) ImGui::AlignTextToFramePadding();
         heading(name);
-        ImGui::SameLine(kSectionName * scale_);
+        if (beside) ImGui::SameLine(kSectionName * scale_);
         // Measured out of sight too, or the page would change its length while it scrolls.
         ImGui::BeginChild(name, {0, 0}, ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysAutoResize | ImGuiChildFlags_NavFlattened);
         draw();
@@ -3411,6 +3425,26 @@ private:
         ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, {std::floor(12 * scale_), std::floor(ImGui::GetStyle().ItemSpacing.y / 2)});
         if (ImGui::BeginTable(id, columns, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX | ImGuiTableFlags_NoSavedSettings)) {
             draw();
+            ImGui::EndTable();
+        }
+        ImGui::PopStyleVar();
+    }
+
+    // Two cards or sections side by side, or `between` them and one below the other in a narrow window.
+    template <class Left, class Between, class Right>
+    void columns(const char* id, float gap, Left&& left, Between&& between, Right&& right) const {
+        if (ImGui::GetMainViewport()->Size.x < 1000 * scale_) {
+            left();
+            between();
+            right();
+            return;
+        }
+        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, {std::floor(gap * scale_ / 2), 0});
+        if (ImGui::BeginTable(id, 2, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX | ImGuiTableFlags_NoSavedSettings)) {
+            ImGui::TableNextColumn();
+            left();
+            ImGui::TableNextColumn();
+            right();
             ImGui::EndTable();
         }
         ImGui::PopStyleVar();
@@ -3430,7 +3464,7 @@ private:
     }
 
     void drawSettings() {
-        const float all = ImGui::GetContentRegionAvail().x, width = std::floor(std::min(all, 1040 * scale_));
+        const float all = ImGui::GetContentRegionAvail().x, width = std::floor(std::min(all, 1200 * scale_));
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::floor((all - width) / 2));
         ImGui::BeginChild("form", {width, 0}, ImGuiChildFlags_AutoResizeY);
         if (!configProblem_.empty())
@@ -3438,8 +3472,8 @@ private:
                     ". Fix it under Advanced, or delete the file.");
         if (!settingsProblem_.empty()) warning(settingsProblem_);
         ImGui::BeginDisabled(!configProblem_.empty());
-        card("general card", [&] { section("General", true, [&] { drawGeneralSection(); }); });
-        card("audio card", [&] { section("Audio", false, [&] { drawAudioSection(); }); });
+        columns("cards", 10, [&] { card("general card", [&] { section("General", true, [&] { drawGeneralSection(); }); }); }, [] {},
+                [&] { card("audio card", [&] { section("Audio", false, [&] { drawAudioSection(); }); }); });
         ImGui::EndDisabled();
         card("advanced card", [&] { drawAdvanced(); });
         ImGui::BeginDisabled(!configProblem_.empty());
@@ -3459,22 +3493,25 @@ private:
         ImGui::PopStyleColor();
         if (!advanced_) return;
 
-        divider(6);
-        ImGui::BeginDisabled(!configProblem_.empty());
-        section("Recorder", true, [&] { drawRecorderSection(); });
-        divider(6);
-        section("Replay length", true, [&] { drawLengthSection(); });
-        divider(6);
+        const bool locked = !configProblem_.empty();
+        const auto line = [&] { divider(6); };
+        line();
+        columns("recorder and file", 24,
+                [&] {
+                    ImGui::BeginDisabled(locked);
+                    section("Recorder", true, [&] { drawRecorderSection(); });
+                    ImGui::EndDisabled();
+                },
+                line, [&] { section("Settings file", true, [&] { drawConfigButton(); }); });
+        ImGui::BeginDisabled(locked);
+        line();
         section("Video", true, [&] { drawVideoSection(); });
-        divider(6);
-        section("Volume", true, [&] { drawVolumeSection(); });
-        divider(6);
+        line();
+        columns("volume and games", 24, [&] { section("Volume", true, [&] { drawVolumeSection(); }); }, line,
+                [&] { section("Games", true, [&] { drawGamesSection(); }); });
+        line();
         section("Exports & storage", true, [&] { drawStorageSection(); });
-        divider(6);
-        section("Games", true, [&] { drawGamesSection(); });
         ImGui::EndDisabled();
-        divider(6);
-        section("Settings file", true, [&] { drawConfigButton(); });
     }
 
     // In place of everything else until it is finished. All but the startup switch is saved as it is changed.
@@ -3524,6 +3561,7 @@ private:
             ImGui::TableNextColumn();
             drawHotkey();
         });
+        drawLength();
         drawFolder(true);
     }
 
@@ -3625,12 +3663,12 @@ private:
         }
         if (what == Naming::App) {
             ImGui::BeginDisabled(!rename_.existing);
-            ImGui::Checkbox(("Also move existing clips (" + std::to_string(rename_.existing) + ")").c_str(), &rename_.move);
+            checkbox(("Also move existing clips (" + std::to_string(rename_.existing) + ")").c_str(), &rename_.move);
             ImGui::EndDisabled();
         } else if (what == Naming::Game && !rename_.apps.empty()) {
             const size_t apps = rename_.apps.size();
             const std::string from = apps == 1 ? shortened(fs::path(rename_.apps[0]).filename(), 30) : std::to_string(apps) + " apps";
-            ImGui::Checkbox(("Also for new clips from " + from + "###follow").c_str(), &rename_.move);
+            checkbox(("Also for new clips from " + from + "###follow").c_str(), &rename_.move);
             std::string all;
             for (const auto& a : rename_.apps) all += (all.empty() ? "" : "\n") + utf8(a);
             ImGui::SetItemTooltip("%s", all.c_str());
@@ -3663,8 +3701,8 @@ private:
         return (cfg_.recordCodec == L"av1" ? kAv1Rate : 1) * 30e6 * std::pow(pixels / (1920.0 * 1080.0), 0.75) * cfg_.fps / 60.0;
     }
 
-    void drawLengthSection() {
-        label("Keep the last");
+    void drawLength() {
+        label("Replay length");
         if (!sliding_) seconds_ = cfg_.bufferSeconds;
         slider("##buffer", &seconds_, 5, 600, "%d s", ImGuiSliderFlags_Logarithmic);
         sliding_ = ImGui::IsItemActive();
@@ -3673,9 +3711,12 @@ private:
 
         if (!bitrateHeld_) bitrate_ = cfg_.bitrateMbps;
         const ReplayMemory memory = replayMemory(videoRate(), seconds_, ringLimit());
+        const float under = 140 * scale_;  // the slider, not its label
+        ImGui::Indent(under);
         if (!memory.about.empty()) hint(memory.about.c_str());
         if (!memory.warning.empty()) warning(memory.warning);
         if (!memory.notice.empty()) hint(memory.notice.c_str());
+        ImGui::Unindent(under);
     }
 
     // How loud a track is, from -60 dB to full scale; nothing = not being recorded.
@@ -3787,7 +3828,7 @@ private:
     void drawVolumeSection() {
         drawVolume(0, cfg_.audio != L"none", &Config::soundVolume);
         if (cfg_.microphone != L"none") drawVolume(1, true, &Config::microphoneVolume);
-        hint("Volume changes only affect new recording.");
+        hint("Volume changes only affect new recordings.");
     }
 
     void drawVideoSection() {
@@ -3806,18 +3847,6 @@ private:
                 change([&](Config& c) { c.recordCodec = *v; });
             ImGui::EndDisabled();
             ImGui::TableNextColumn();
-            label("Bitrate");
-            int mbps = int(std::lround(bitrate_));
-            const int before = mbps;
-            char shown[32] = "Automatic";
-            if (bitrate_ > 0) snprintf(shown, sizeof shown, "%g Mbps", bitrate_);
-            slider("##bitrate", &mbps, 0, std::max(120, before), "%d", 0, shown, 0, "Automatic");
-            if (mbps != before) bitrate_ = mbps;
-            bitrateHeld_ = ImGui::IsItemActive();
-            // Once it is let go, as for the length above.
-            if (ImGui::IsItemDeactivatedAfterEdit() && bitrate_ != cfg_.bitrateMbps) change([&](Config& c) { c.bitrateMbps = bitrate_; });
-            ImGui::SetItemTooltip("Far left: automatic, by resolution");
-            ImGui::TableNextColumn();
             label("Frame rate");
             if (const auto v = number("##fps", cfg_.fps, {30, 60, 120}, "%g fps")) change([&](Config& c) { c.fps = int(std::clamp(*v, 0.0, 1e6)); });
             ImGui::TableNextColumn();
@@ -3829,6 +3858,17 @@ private:
             if (const auto v = choice("##encoder", cfg_.encoder, {{L"", "Automatic"}, {L"libx264", "Processor (libx264)"}}))
                 change([&](Config& c) { c.encoder = *v; });
         });
+        label("Bitrate");
+        int mbps = int(std::lround(bitrate_));
+        const int before = mbps;
+        char shown[32] = "Automatic";
+        if (bitrate_ > 0) snprintf(shown, sizeof shown, "%g Mbps", bitrate_);
+        slider("##bitrate", &mbps, 0, std::max(120, before), "%d", 0, shown, 0, "Automatic", bitrate_ <= 0);
+        if (mbps != before) bitrate_ = mbps;
+        bitrateHeld_ = ImGui::IsItemActive();
+        // Once it is let go, as for the length above.
+        if (ImGui::IsItemDeactivatedAfterEdit() && bitrate_ != cfg_.bitrateMbps) change([&](Config& c) { c.bitrateMbps = bitrate_; });
+        ImGui::SetItemTooltip("Far left: automatic, by resolution");
         hint("Changing these, replay length or sound sources mid-game restarts the buffer.");
     }
 
@@ -3839,11 +3879,14 @@ private:
         const ImGuiStyle& style = ImGui::GetStyle();
         const auto room = [&](const char* text) { return ImGui::CalcTextSize(text).x + style.FramePadding.x * 2 + style.ItemSpacing.x; };
         const float buttons = room(other) + (full ? room("Open") + room(usual) : 0);
-        const ImVec2 p = ImGui::GetCursorScreenPos(), size{std::max(1.f, ImGui::GetContentRegionAvail().x - buttons), ImGui::GetFrameHeight()};
+        const float left = ImGui::GetCursorPosX(), all = ImGui::GetContentRegionAvail().x;
+        const bool below = all - buttons < 160 * scale_;  // the buttons, as the folder needs the line
+        const ImVec2 p = ImGui::GetCursorScreenPos(), size{std::max(1.f, below ? all : all - buttons), ImGui::GetFrameHeight()};
         ImGui::Dummy(size);
         ImGui::SetItemTooltip("%s", storage_.folder.c_str());
         textLine(p.x, p.y + style.FramePadding.y, p.x + size.x, kMauve, storage_.folder);
-        ImGui::SameLine();
+        if (below) ImGui::SetCursorPosX(left);
+        else ImGui::SameLine();
         // Dialogs wait until this frame is done.
         if (full) {
             if (ImGui::Button("Open")) later_ = [f = wide(storage_.folder)] { ShellExecuteW(nullptr, L"open", f.c_str(), nullptr, nullptr, SW_SHOWNORMAL); };
