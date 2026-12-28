@@ -46,6 +46,9 @@ static void config() {
     const Config liveBack = Config::parse(live.json());
     CHECK(liveBack.soundVolume == 0 && liveBack.microphoneVolume == 150 && liveBack.pauseWhenMinimized && liveBack.startWithWindows);
     CHECK(liveBack.recordsLike(Config()));
+    Config setUp;
+    setUp.setupDone = true;
+    CHECK(Config::parse(setUp.json()).setupDone && !Config::parse(Config().json()).setupDone && !Config::parse("{}").setupDone);
     Config both;
     both.audio = L"game+discord";
     CHECK(Config::parse(both.json()).audio == L"game+discord" && !both.recordsLike(Config()));

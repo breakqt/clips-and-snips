@@ -634,7 +634,7 @@ private:
     void checkIndex(ClipLibrary& library) {
         if (!library.takeDamaged()) return;
         problem_ = "The clip index was damaged and set aside. Older clips are safe, but no longer managed.";
-        if (tab_ == Tab::Settings) settingsProblem_ = problem_;  // the other isn't shown there
+        if (settingsShown()) settingsProblem_ = problem_;  // the other isn't shown there
     }
 
     void scan() {
@@ -679,7 +679,7 @@ private:
         for (const auto& i : items_) groups_.insert(i.group);
         if (!group_.empty() && !groups_.contains(group_)) group_.clear();
         // The preview holds its clip open, so that one can't have been deleted.
-        if (tab_ == Tab::Settings) refreshStorage();
+        if (settingsShown()) refreshStorage();
     }
 
     void toggleStar(const std::wstring& file) {
@@ -948,7 +948,7 @@ private:
         } catch (const std::exception& e) {
             settingsProblem_ = std::string("The clip folder can't be shown: ") + e.what();
         }
-        if (tab_ == Tab::Settings) refreshStorage();
+        if (settingsShown()) refreshStorage();
     }
 
     void loadConfig() {
@@ -981,6 +981,27 @@ private:
             settingsProblem_ = std::string("Not changed: ") + e.what();
         }
         startupBlocked_ = startupBlocked();
+    }
+
+    // A broken config.json can't save that it was done, and its settings aren't known: then the usual window shows the problem.
+    bool settingUp() const { return !cfg_.setupDone && configProblem_.empty(); }
+    // Whether storage_ and settingsProblem_ are on show.
+    bool settingsShown() const { return tab_ == Tab::Settings || settingUp(); }
+
+    void restartSetup() {
+        setupStart_ = true;
+        listening_ = false;
+        hotkeyNote_.clear();
+        change([](Config& c) { c.setupDone = false; });
+    }
+
+    // Anything that isn't saved keeps the setup open, with the reason.
+    void finishSetup() {
+        startWithWindows(setupStart_);
+        if (!settingsProblem_.empty() || !change([](Config& c) { c.setupDone = true; })) return;
+        show(Tab::Library);
+        if (!readRecorder()) startRecorder();
+        if (!settingsProblem_.empty()) problem_ = settingsProblem_;  // the other isn't shown in the library
     }
 
     // Up at once, down at 40 dB a second. True if there is something new to draw.
@@ -1585,7 +1606,7 @@ private:
     void draw() {
         finishExport();
         if (tab_ == Tab::Editor && selected_.empty()) tab_ = Tab::Library;  // its clip has just been deleted
-        keys();
+        if (!settingUp()) keys();
         const ImGuiViewport* vp = ImGui::GetMainViewport();
         // A small window needs the room for the timeline. Only when it gets there, so the button still works.
         if (const bool roomy = vp->Size.x >= 1100 * scale_; roomy != roomy_) {
@@ -1596,8 +1617,12 @@ private:
         ImGui::SetNextWindowSize(vp->Size);
         ImGui::Begin("main", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                                           ImGuiWindowFlags_NoBringToFrontOnFocus);
-        drawTopBar(vp);
-        if (tab_ == Tab::Library) {
+        if (!settingUp()) drawTopBar(vp);
+        if (settingUp()) {
+            ImGui::BeginChild("setup");
+            drawSetup();
+            ImGui::EndChild();
+        } else if (tab_ == Tab::Library) {
             ImGui::BeginChild("library", {0, 0}, 0, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
             drawLibrary();
             ImGui::EndChild();
@@ -3410,80 +3435,114 @@ private:
                     ". Fix it under Advanced, or delete the file.");
         if (!settingsProblem_.empty()) warning(settingsProblem_);
         ImGui::BeginDisabled(!configProblem_.empty());
-        card("recorder card", [&] { section("Recorder", true, [&] { drawRecorderSection(); }); });
-        card("length card", [&] { section("Replay length", true, [&] { drawLengthSection(); }); });
-        card("sound card", [&] { section("PC sound", false, [&] { drawSoundSection(); }); });
-        card("files card", [&] { section("Exports & files", true, [&] { drawFilesSection(); }); });
+        card("general card", [&] { section("General", true, [&] { drawGeneralSection(); }); });
+        card("audio card", [&] { section("Audio", false, [&] { drawAudioSection(); }); });
         ImGui::EndDisabled();
         card("advanced card", [&] { drawAdvanced(); });
+        ImGui::BeginDisabled(!configProblem_.empty());
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
+        if (filledButton("Run setup again", {0, 0}, IM_COL32_BLACK_TRANS, kPanelHover, kPanelActive, kMauve)) later_ = [this] { restartSetup(); };
+        ImGui::PopStyleVar();
+        ImGui::EndDisabled();
         ImGui::EndChild();
     }
 
     // Closed whenever the window starts. It opens with a broken config.json too, for the button that opens the file.
     void drawAdvanced() {
-        const ImVec2 at = ImGui::GetCursorScreenPos(), size{ImGui::GetContentRegionAvail().x, ImGui::GetTextLineHeight()};
-        if (ImGui::InvisibleButton("advanced", size)) advanced_ = !advanced_;
-        const bool hover = ImGui::IsItemHovered();
-        if (hover) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        ImGui::RenderArrow(ImGui::GetWindowDrawList(), at, hover ? kText : kMauve, advanced_ ? ImGuiDir_Down : ImGuiDir_Right);
-        ImGui::SetCursorScreenPos({at.x + ImGui::GetFontSize() + 6 * scale_, at.y});
-        heading("Advanced");
+        ImGui::PushStyleColor(ImGuiCol_Header, IM_COL32_BLACK_TRANS);  // brown is for what is selected
+        ImGui::PushFont(titleFont_, ImGui::GetStyle().FontSizeBase * 1.06f);
+        advanced_ = ImGui::CollapsingHeader("Advanced");
+        ImGui::PopFont();
+        ImGui::PopStyleColor();
         if (!advanced_) return;
 
         divider(6);
         ImGui::BeginDisabled(!configProblem_.empty());
+        section("Recorder", true, [&] { drawRecorderSection(); });
+        divider(6);
+        section("Replay length", true, [&] { drawLengthSection(); });
+        divider(6);
         section("Video", true, [&] { drawVideoSection(); });
         divider(6);
         section("Volume", true, [&] { drawVolumeSection(); });
         divider(6);
+        section("Exports & storage", true, [&] { drawStorageSection(); });
+        divider(6);
         section("Games", true, [&] { drawGamesSection(); });
         ImGui::EndDisabled();
         divider(6);
-        section("More", true, [&] { drawMoreSection(); });
+        section("Settings file", true, [&] { drawConfigButton(); });
     }
 
-    void drawRecorderSection() {
-        const RecorderState now = recorder_.value_or(RecorderState());
-        pairs("recorder", [&] {
-            ImGui::TableNextColumn();
-            const ImVec2 at = ImGui::GetCursorScreenPos();
-            const float dot = 4.5f * scale_, high = ImGui::GetFrameHeight(), inset = dot * 2 + 8 * scale_;
-            const bool live = recorder_ && recorder_->phase == RecorderState::Buffering;
-            if (live) ImGui::GetWindowDrawList()->AddCircleFilled({at.x + dot, at.y + high / 2}, dot, kRecording);
-            else ImGui::GetWindowDrawList()->AddCircle({at.x + dot, at.y + high / 2}, dot, faded(kMauve, 150), 0, 1.5f * scale_);
-            const std::string status = recorderStatus() + (now.path.empty() ? "" : "  \xC2\xB7  " + shortened(now.game, 40));
-            const float room = ImGui::GetContentRegionAvail().x;
-            const float text = recorder_ ? room : std::min(room, inset + ImGui::CalcTextSize(status.c_str()).x + 1);
-            ImGui::Dummy({text, high});
-            if (!now.path.empty()) ImGui::SetItemTooltip("%s", utf8(now.path).c_str());
-            textLine(at.x + inset, at.y + ImGui::GetStyle().FramePadding.y, at.x + text, kText, status);
-            if (!recorder_) {
-                ImGui::SameLine();
-                const bool starting = nowSec() < startingUntil_;
-                ImGui::BeginDisabled(starting);
-                if (primaryButton(starting ? "Starting\xE2\x80\xA6###start" : "Start recorder###start")) later_ = [this] { startRecorder(); };
-                ImGui::EndDisabled();
-            }
+    // In place of everything else until it is finished. All but the startup switch is saved as it is changed.
+    void drawSetup() {
+        const ImVec2 at = ImGui::GetCursorPos(), all = ImGui::GetContentRegionAvail();
+        const float width = std::floor(std::min(all.x, 600 * scale_));
+        ImGui::SetCursorPos({at.x + std::floor((all.x - width) / 2), at.y + std::floor(std::max(0.f, (all.y - setupHeight_) / 2))});
+        ImGui::BeginChild("setup form", {width, 0}, ImGuiChildFlags_AutoResizeY);
+        card("setup card", [&] {
+            heading("Set up Clips and Snips");
+            divider(6);
+            if (!settingsProblem_.empty()) warning(settingsProblem_);
+            drawFolder(false);
+            drawHotkey();
+            checkbox("Start with Windows", &setupStart_);
+            ImGui::SetItemTooltip("Minimized to the tray.");
+            label("Discord size limit");
+            drawSizeCaps();
+            divider(6);
+            if (primaryButton("Get started", {-FLT_MIN, 0})) later_ = [this] { finishSetup(); };
+        });
+        ImGui::EndChild();
+        setupHeight_ = ImGui::GetItemRectSize().y;  // for the next frame, as it is only known now
+    }
 
-            ImGui::TableNextColumn();
-            label("Save hotkey");
-            const char* prompt = "Press keys, or Esc";
-            const ImVec2 keys{ImGui::CalcTextSize(prompt).x + ImGui::GetStyle().FramePadding.x * 2, 0};  // the same for both
-            if (listening_) {
-                if (activeButton(prompt, keys)) listening_ = false;
-            } else if (ImGui::Button((utf8(cfg_.hotkey) + "##hotkey").c_str(), keys)) {
-                listening_ = true;
-                hotkeyNote_.clear();
-            }
-            if (!hotkeyNote_.empty()) warning(hotkeyNote_);
+    void drawHotkey() {
+        label("Save hotkey");
+        const char* prompt = "Press keys, or Esc";
+        const ImVec2 keys{ImGui::CalcTextSize(prompt).x + ImGui::GetStyle().FramePadding.x * 2, 0};  // the same for both
+        if (listening_) {
+            if (activeButton(prompt, keys)) listening_ = false;
+        } else if (ImGui::Button((utf8(cfg_.hotkey) + "##hotkey").c_str(), keys)) {
+            listening_ = true;
+            hotkeyNote_.clear();
+        }
+        if (!hotkeyNote_.empty()) warning(hotkeyNote_);
+    }
 
+    void drawGeneralSection() {
+        pairs("general", [&] {
             ImGui::TableNextColumn();
             bool start = cfg_.startWithWindows;
             if (checkbox("Start with Windows", &start)) startWithWindows(start);
             ImGui::SetItemTooltip("Minimized to the tray.");
             if (cfg_.startWithWindows && startupBlocked_)
                 warning("Blocked by Windows. Turn it on in Task Manager, Startup apps.");
+            ImGui::TableNextColumn();
+            drawHotkey();
         });
+        drawFolder(true);
+    }
+
+    void drawRecorderSection() {
+        const RecorderState now = recorder_.value_or(RecorderState());
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        const float dot = 4.5f * scale_, high = ImGui::GetFrameHeight(), inset = dot * 2 + 8 * scale_;
+        const bool live = recorder_ && recorder_->phase == RecorderState::Buffering;
+        if (live) ImGui::GetWindowDrawList()->AddCircleFilled({at.x + dot, at.y + high / 2}, dot, kRecording);
+        else ImGui::GetWindowDrawList()->AddCircle({at.x + dot, at.y + high / 2}, dot, faded(kMauve, 150), 0, 1.5f * scale_);
+        const std::string status = recorderStatus() + (now.path.empty() ? "" : "  \xC2\xB7  " + shortened(now.game, 40));
+        const float room = ImGui::GetContentRegionAvail().x;
+        const float text = recorder_ ? room : std::min(room, inset + ImGui::CalcTextSize(status.c_str()).x + 1);
+        ImGui::Dummy({text, high});
+        if (!now.path.empty()) ImGui::SetItemTooltip("%s", utf8(now.path).c_str());
+        textLine(at.x + inset, at.y + ImGui::GetStyle().FramePadding.y, at.x + text, kText, status);
+        if (recorder_) return;
+        ImGui::SameLine();
+        const bool starting = nowSec() < startingUntil_;
+        ImGui::BeginDisabled(starting);
+        if (primaryButton(starting ? "Starting\xE2\x80\xA6###start" : "Start recorder###start")) later_ = [this] { startRecorder(); };
+        ImGui::EndDisabled();
     }
 
     void drawGamesSection() {
@@ -3700,30 +3759,31 @@ private:
         ImGui::Spacing();
     }
 
-    void drawSoundSection() {
+    // Which microphone shows only while one is recorded.
+    void drawAudioSection() {
         drawSources();
-        bool mic = cfg_.microphone != L"none";
-        if (mic) lastMic_ = cfg_.microphone;
-        if (checkbox("Record mic (own track)", &mic)) change([&](Config& c) { c.microphone = mic ? lastMic_ : L"none"; });
+        pairs("mic", [&] {
+            ImGui::TableNextColumn();
+            bool mic = cfg_.microphone != L"none";
+            if (mic) lastMic_ = cfg_.microphone;
+            if (checkbox("Record mic (own track)", &mic)) change([&](Config& c) { c.microphone = mic ? lastMic_ : L"none"; });
+            if (cfg_.microphone == L"none") return;
+            ImGui::TableNextColumn();
+            label("Microphone");
+            Options mics{{L"default", "Windows default"}};
+            for (const auto& m : mics_) mics.emplace_back(m, utf8(m));
+            // The recorder takes any microphone whose name contains this one.
+            const auto same = [&](const std::wstring& m) { return lower(m).find(lower(cfg_.microphone)) != std::wstring::npos; };
+            if (cfg_.microphone != L"default" && std::find(mics_.begin(), mics_.end(), cfg_.microphone) == mics_.end())
+                mics.emplace_back(cfg_.microphone, utf8(cfg_.microphone) + (std::any_of(mics_.begin(), mics_.end(), same) ? "" : " (not connected)"));
+            if (const auto v = choice("##mic", cfg_.microphone, mics)) change([&](Config& c) { c.microphone = *v; });
+        });
     }
 
     // The microphone's part only while it is recorded.
     void drawVolumeSection() {
         drawVolume(0, cfg_.audio != L"none", &Config::soundVolume);
-        if (cfg_.microphone != L"none") {
-            drawVolume(1, true, &Config::microphoneVolume);
-            pairs("mic", [&] {
-                ImGui::TableNextColumn();
-                label("Microphone");
-                Options mics{{L"default", "Windows default"}};
-                for (const auto& m : mics_) mics.emplace_back(m, utf8(m));
-                // The recorder takes any microphone whose name contains this one.
-                const auto same = [&](const std::wstring& m) { return lower(m).find(lower(cfg_.microphone)) != std::wstring::npos; };
-                if (cfg_.microphone != L"default" && std::find(mics_.begin(), mics_.end(), cfg_.microphone) == mics_.end())
-                    mics.emplace_back(cfg_.microphone, utf8(cfg_.microphone) + (std::any_of(mics_.begin(), mics_.end(), same) ? "" : " (not connected)"));
-                if (const auto v = choice("##mic", cfg_.microphone, mics)) change([&](Config& c) { c.microphone = *v; });
-            });
-        }
+        if (cfg_.microphone != L"none") drawVolume(1, true, &Config::microphoneVolume);
         hint("Volume changes only affect new recording.");
     }
 
@@ -3769,26 +3829,38 @@ private:
         hint("Changing these, replay length or sound sources mid-game restarts the buffer.");
     }
 
-    void drawFilesSection() {
+    // full: with the buttons beside "Change", which the setup leaves out.
+    void drawFolder(bool full) {
         label("Clips folder");
-        const char* other = "Change\xE2\x80\xA6";
+        const char *other = "Change\xE2\x80\xA6", *usual = "Use default";
         const ImGuiStyle& style = ImGui::GetStyle();
-        const float buttons = ImGui::CalcTextSize("Open").x + ImGui::CalcTextSize(other).x + style.FramePadding.x * 4 + style.ItemSpacing.x * 2;
+        const auto room = [&](const char* text) { return ImGui::CalcTextSize(text).x + style.FramePadding.x * 2 + style.ItemSpacing.x; };
+        const float buttons = room(other) + (full ? room("Open") + room(usual) : 0);
         const ImVec2 p = ImGui::GetCursorScreenPos(), size{std::max(1.f, ImGui::GetContentRegionAvail().x - buttons), ImGui::GetFrameHeight()};
         ImGui::Dummy(size);
         ImGui::SetItemTooltip("%s", storage_.folder.c_str());
         textLine(p.x, p.y + style.FramePadding.y, p.x + size.x, kMauve, storage_.folder);
         ImGui::SameLine();
         // Dialogs wait until this frame is done.
-        if (ImGui::Button("Open")) later_ = [f = wide(storage_.folder)] { ShellExecuteW(nullptr, L"open", f.c_str(), nullptr, nullptr, SW_SHOWNORMAL); };
-        ImGui::SameLine();
+        if (full) {
+            if (ImGui::Button("Open")) later_ = [f = wide(storage_.folder)] { ShellExecuteW(nullptr, L"open", f.c_str(), nullptr, nullptr, SW_SHOWNORMAL); };
+            ImGui::SameLine();
+        }
         if (ImGui::Button(other)) later_ = [this] { pickFolder(); };
         ImGui::SetItemTooltip("Existing clips stay in the old folder and leave the library.");
+        if (full) {
+            ImGui::SameLine();
+            ImGui::BeginDisabled(cfg_.clipFolder.empty());
+            if (ImGui::Button(usual)) later_ = [this] { setFolder(L""); };
+            ImGui::EndDisabled();
+        }
         if (!cfg_.clipFolder.empty()) {
             const fs::path wanted = (file_.path().parent_path() / cfg_.clipFolder).lexically_normal();
             if (utf8(wanted.native()) != storage_.folder) warning(utf8(wanted.native()) + " isn't available. Using this folder for now.");
         }
+    }
 
+    void drawStorageSection() {
         pairs("files", [&] {
             ImGui::TableNextColumn();
             label("Storage limit");
@@ -3808,25 +3880,16 @@ private:
             ImGui::TableNextColumn();
             bool copy = cfg_.copyAfterExport;
             if (checkbox("Copy Discord exports", &copy)) change([&](Config& c) { c.copyAfterExport = copy; });
-        });
-    }
-
-    void drawMoreSection() {
-        ImGui::BeginDisabled(!configProblem_.empty());
-        pairs("more", [&] {
             ImGui::TableNextColumn();
             label("Discord codec");
             if (const auto v = choice("##exportCodec", cfg_.exportCodec, {{L"h264", "H.264"}, {L"av1", "AV1"}})) change([&](Config& c) { c.exportCodec = *v; });
             ImGui::SetItemTooltip("AV1 is sharper, but some older devices can't play it.");
-            if (!cfg_.clipFolder.empty()) {
-                ImGui::TableNextColumn();
-                label("Clips folder");
-                if (ImGui::Button("Use default")) later_ = [this] { setFolder(L""); };
-            }
         });
         hint("With a storage limit set, only the 15 newest exports are kept.");
-        ImGui::EndDisabled();
-        // Works on a broken file too, which nothing else here can repair.
+    }
+
+    // Works on a broken file too, which nothing else here can repair.
+    void drawConfigButton() {
         if (ImGui::Button("Open config.json"))
             later_ = [f = L"\"" + file_.path().native() + L"\""] { ShellExecuteW(nullptr, L"open", L"notepad.exe", f.c_str(), nullptr, SW_SHOWNORMAL); };
     }
@@ -3923,6 +3986,8 @@ private:
     std::array<std::optional<float>, 2> meters_;  // dB; nothing = not being recorded
     double metersAt_ = 0;
     bool startupBlocked_ = false;
+    bool setupStart_ = true;  // the setup's own switch, saved when it is finished
+    float setupHeight_ = 0;
     double other_ = 0;      // the box in the open list of numbers
     bool listening_ = false, swallow_ = false;  // for a new hotkey
     std::string hotkeyNote_;

@@ -72,6 +72,7 @@ Config Config::parse(const std::string& json) {
     read(o, L"microphoneVolume", c.microphoneVolume, 0, 200);
     read(o, L"pauseWhenMinimized", c.pauseWhenMinimized);
     read(o, L"startWithWindows", c.startWithWindows);
+    read(o, L"setupDone", c.setupDone);
     Hotkey::parse(c.hotkey);
     oneOf(L"capture", c.capture, {L"auto", L"wgc", L"dda"});
     oneOf(L"audio", c.audio, {L"system", L"game", L"game+discord", L"none"});
@@ -121,6 +122,7 @@ std::string Config::json() const {
     s += "  \"microphoneVolume\": " + num(microphoneVolume) + ",\n";
     s += std::string("  \"pauseWhenMinimized\": ") + (pauseWhenMinimized ? "true" : "false") + ",\n";
     s += std::string("  \"startWithWindows\": ") + (startWithWindows ? "true" : "false") + ",\n";
+    s += std::string("  \"setupDone\": ") + (setupDone ? "true" : "false") + ",\n";
     s += "  \"apps\": [";
     for (size_t i = 0; i < apps.size(); ++i) {
         s += (i ? ",\n    { " : "\n    { ") + ("\"exe\": " + jsonText(apps[i].exe));

@@ -32,6 +32,7 @@ struct Config {
     int soundVolume = 100, microphoneVolume = 100;  // percent, up to 200
     bool pauseWhenMinimized = false;
     bool startWithWindows = false;  // the registry entry follows this
+    bool setupDone = false;  // until then the window opens with the first-time setup
     std::vector<AppRule> apps;
 
     // Throws with a readable reason; a bad file is never half applied.
