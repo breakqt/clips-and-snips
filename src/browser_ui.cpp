@@ -42,9 +42,9 @@ static constexpr UINT WM_WAKE = WM_APP + 1;
 static constexpr int kSettle = 8;
 
 // The theme. Brown is for selected rows and controls that are on, lavender for the one primary button of a screen.
-static constexpr ImU32 kWindow = IM_COL32(0x33, 0x2e, 0x3c, 255), kPanel = IM_COL32(0x3e, 0x38, 0x49, 255),
+static constexpr ImU32 kWindow = IM_COL32(0x26, 0x22, 0x2f, 255), kPanel = IM_COL32(0x30, 0x2b, 0x3b, 255),
                        kPanelHover = IM_COL32(0x49, 0x42, 0x56, 255), kPanelActive = IM_COL32(0x55, 0x4d, 0x64, 255),
-                       kText = IM_COL32(0xd8, 0xd4, 0xf2, 255), kMauve = IM_COL32(0xc4, 0xb2, 0xbc, 255),
+                       kText = IM_COL32(0xd8, 0xd4, 0xf2, 255), kMauve = IM_COL32(0xbd, 0xb5, 0xca, 255),
                        kTaupe = IM_COL32(0xa2, 0x95, 0x87, 255), kBrown = IM_COL32(0x84, 0x6c, 0x5b, 255),
                        // Darker, as white text on a lighter brown would be hard to read.
                        kBrownHover = IM_COL32(0x77, 0x5f, 0x50, 255), kBrownActive = IM_COL32(0x6a, 0x54, 0x47, 255);
