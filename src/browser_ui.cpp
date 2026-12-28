@@ -3510,6 +3510,8 @@ private:
         columns("volume and games", 24, [&] { section("Volume", true, [&] { drawVolumeSection(); }); }, line,
                 [&] { section("Games", true, [&] { drawGamesSection(); }); });
         line();
+        section("Behavior", true, [&] { drawBehaviorSection(); });
+        line();
         section("Exports & storage", true, [&] { drawStorageSection(); });
         ImGui::EndDisabled();
     }
@@ -3624,16 +3626,15 @@ private:
         if (ImGui::Button("Ignore")) later_ = [this, path] { ignoreApp(path); };
         ImGui::EndDisabled();
         drawIgnored();
+    }
 
-        pairs("switches", [&] {
-            ImGui::TableNextColumn();
-            bool pause = cfg_.pauseWhenMinimized;
-            if (checkbox("Pause when minimized", &pause)) change([&](Config& c) { c.pauseWhenMinimized = pause; });
-            ImGui::SetItemTooltip("Keeps the buffer. Clips skip the paused time.");
-            ImGui::TableNextColumn();
-            bool chime = cfg_.saveSound;
-            if (checkbox("Sound on save", &chime)) change([&](Config& c) { c.saveSound = chime; });
-        });
+    void drawBehaviorSection() {
+        bool pause = cfg_.pauseWhenMinimized;
+        if (checkbox("Pause when minimized", &pause)) change([&](Config& c) { c.pauseWhenMinimized = pause; });
+        ImGui::SetItemTooltip("Keeps the buffer. Clips skip the paused time.");
+        ImGui::SameLine(0, 24 * scale_);
+        bool chime = cfg_.saveSound;
+        if (checkbox("Sound on save", &chime)) change([&](Config& c) { c.saveSound = chime; });
     }
 
     void drawRename() {
@@ -3720,8 +3721,8 @@ private:
     }
 
     // How loud a track is, from -60 dB to full scale; nothing = not being recorded.
-    void drawLevel(const std::optional<float>& level) {
-        const ImVec2 a = ImGui::GetCursorScreenPos(), size{ImGui::GetContentRegionAvail().x, 6 * scale_};
+    void drawLevel(const std::optional<float>& level, float width) {
+        const ImVec2 a = ImGui::GetCursorScreenPos(), size{std::max(1.f, width), 4 * scale_};
         const ImVec2 b{a.x + size.x, a.y + size.y};
         ImDrawList* dl = ImGui::GetWindowDrawList();
         dl->AddRectFilled(a, b, faded(kPanelActive, level ? 255 : 130), size.y / 2);
@@ -3736,27 +3737,27 @@ private:
         if (!level) ImGui::SetItemTooltip("Only while recording");
     }
 
-    // The slider and meter of track n: 0 = the PC's sound, 1 = the microphone.
+    // The slider of track n, 0 = the PC's sound, 1 = the microphone, with its meter right below while recording.
     void drawVolume(int n, bool on, int Config::*setting) {
+        const bool live = on && recorder_ && recorder_->phase == RecorderState::Buffering;
         ImGui::PushID(n);
-        pairs("sound", [&] {
-            ImGui::TableNextColumn();
-            ImGui::BeginDisabled(!on);
-            label(n ? "Mic volume" : "PC volume");
-            int& value = recordVolume_[n];
-            if (!volumeHeld_[n]) value = cfg_.*setting;
-            slider("##volume", &value, 0, 200, "%d%%");
-            volumeHeld_[n] = ImGui::IsItemActive();
-            // Saved once it is let go, as each change writes config.json.
-            if (ImGui::IsItemDeactivatedAfterEdit() && value != cfg_.*setting) change([&](Config& c) { c.*setting = value; });
-            ImGui::EndDisabled();
-            ImGui::TableNextColumn();
-            if (on) {
-                label(n ? "Mic level" : "PC level");
-                ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (ImGui::GetFrameHeight() - 6 * scale_) / 2);
-                drawLevel(meters_[size_t(n)]);
-            }
-        });
+        ImGui::BeginDisabled(!on);
+        label(n ? "Mic volume" : "PC volume");
+        int& value = recordVolume_[n];
+        if (!volumeHeld_[n]) value = cfg_.*setting;
+        if (live) ImGui::PushStyleVarY(ImGuiStyleVar_ItemSpacing, 0);
+        slider("##volume", &value, 0, 200, "%d%%");
+        if (live) ImGui::PopStyleVar();
+        volumeHeld_[n] = ImGui::IsItemActive();
+        // Saved once it is let go, as each change writes config.json.
+        if (ImGui::IsItemDeactivatedAfterEdit() && value != cfg_.*setting) change([&](Config& c) { c.*setting = value; });
+        ImGui::EndDisabled();
+        if (live) {
+            const float under = 140 * scale_;  // the slider, not its label
+            ImGui::Indent(under);
+            drawLevel(meters_[size_t(n)], ImGui::GetContentRegionAvail().x - sliderRoom());
+            ImGui::Unindent(under);
+        }
         ImGui::PopID();
     }
 
@@ -3826,20 +3827,18 @@ private:
 
     // The microphone's part only while it is recorded.
     void drawVolumeSection() {
-        drawVolume(0, cfg_.audio != L"none", &Config::soundVolume);
-        if (cfg_.microphone != L"none") drawVolume(1, true, &Config::microphoneVolume);
+        pairs("sound", [&] {
+            ImGui::TableNextColumn();
+            drawVolume(0, cfg_.audio != L"none", &Config::soundVolume);
+            if (cfg_.microphone == L"none") return;
+            ImGui::TableNextColumn();
+            drawVolume(1, true, &Config::microphoneVolume);
+        });
         hint("Volume changes only affect new recordings.");
     }
 
     void drawVideoSection() {
         pairs("video", [&] {
-            ImGui::TableNextColumn();
-            label("Resolution");
-            // The recorder has no setting for this yet.
-            ImGui::BeginDisabled();
-            if (ImGui::BeginCombo("##resolution", "Same as game")) ImGui::EndCombo();
-            ImGui::EndDisabled();
-            ImGui::SetItemTooltip("Other sizes aren't available yet");
             ImGui::TableNextColumn();
             ImGui::BeginDisabled(!cfg_.encoder.empty());  // a chosen encoder has its own codec
             label("Codec");
@@ -3857,18 +3856,19 @@ private:
             label("Encoder");
             if (const auto v = choice("##encoder", cfg_.encoder, {{L"", "Automatic"}, {L"libx264", "Processor (libx264)"}}))
                 change([&](Config& c) { c.encoder = *v; });
+            ImGui::TableNextColumn();
+            label("Bitrate");
+            int mbps = int(std::lround(bitrate_));
+            const int before = mbps;
+            char shown[32] = "Automatic";
+            if (bitrate_ > 0) snprintf(shown, sizeof shown, "%g Mbps", bitrate_);
+            slider("##bitrate", &mbps, 0, std::max(120, before), "%d", 0, shown, 0, "Automatic", bitrate_ <= 0);
+            if (mbps != before) bitrate_ = mbps;
+            bitrateHeld_ = ImGui::IsItemActive();
+            // Once it is let go, as for the length above.
+            if (ImGui::IsItemDeactivatedAfterEdit() && bitrate_ != cfg_.bitrateMbps) change([&](Config& c) { c.bitrateMbps = bitrate_; });
+            ImGui::SetItemTooltip("Far left: automatic, by resolution");
         });
-        label("Bitrate");
-        int mbps = int(std::lround(bitrate_));
-        const int before = mbps;
-        char shown[32] = "Automatic";
-        if (bitrate_ > 0) snprintf(shown, sizeof shown, "%g Mbps", bitrate_);
-        slider("##bitrate", &mbps, 0, std::max(120, before), "%d", 0, shown, 0, "Automatic", bitrate_ <= 0);
-        if (mbps != before) bitrate_ = mbps;
-        bitrateHeld_ = ImGui::IsItemActive();
-        // Once it is let go, as for the length above.
-        if (ImGui::IsItemDeactivatedAfterEdit() && bitrate_ != cfg_.bitrateMbps) change([&](Config& c) { c.bitrateMbps = bitrate_; });
-        ImGui::SetItemTooltip("Far left: automatic, by resolution");
         hint("Changing these, replay length or sound sources mid-game restarts the buffer.");
     }
 
