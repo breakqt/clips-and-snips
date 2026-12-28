@@ -393,7 +393,7 @@ public:
             }
             finishExport();  // here as well as in draw(), which a minimized window never gets to
             const bool hidden = IsIconic(wnd_) || occluded_;
-            const bool metering = !hidden && tab_ == Tab::Settings && advanced_ && recorder_ && recorder_->phase == RecorderState::Buffering;
+            const bool metering = !hidden && tab_ == Tab::Settings && recorder_ && recorder_->phase == RecorderState::Buffering;
             if (updateMeters(metering)) busy_ = std::max(busy_, 1);
             const bool playing = player_ && player_->playing();
             if (player_ && player_->update() && player_->picture()) {
@@ -1738,7 +1738,7 @@ private:
         if (ImGui::BeginPopup("recorder controls")) {
             if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
             drawRecorderState();
-            if (ImGui::Button("Recorder settings", {-FLT_MIN, 0})) {
+            if (tab_ != Tab::Settings && ImGui::Button("Recorder settings", {-FLT_MIN, 0})) {
                 later_ = [this] { show(Tab::Settings); };
                 ImGui::CloseCurrentPopup();
             }
@@ -1769,7 +1769,11 @@ private:
                 const bool starting = nowSec() < startingUntil_;
                 const char* text = starting ? "Starting\xE2\x80\xA6###start" : "Start recorder###start";
                 ImGui::BeginDisabled(starting);
-                if (ImGui::Button(text, {-FLT_MIN, 0})) later_ = [this] { startRecorder(); };
+                if (primaryButton(text, {-FLT_MIN, 0}))
+                    later_ = [this] {
+                        startRecorder();
+                        if (!settingsShown() && !settingsProblem_.empty()) problem_ = settingsProblem_;  // the other isn't shown there
+                    };
                 ImGui::EndDisabled();
                 hint("Keeps running in the tray.");
             }
@@ -3488,30 +3492,22 @@ private:
     void drawAdvanced() {
         ImGui::PushStyleColor(ImGuiCol_Header, IM_COL32_BLACK_TRANS);  // brown is for what is selected
         ImGui::PushFont(titleFont_, ImGui::GetStyle().FontSizeBase * 1.06f);
-        advanced_ = ImGui::CollapsingHeader("Advanced");
+        const bool open = ImGui::CollapsingHeader("Advanced");
         ImGui::PopFont();
         ImGui::PopStyleColor();
-        if (!advanced_) return;
+        if (!open) return;
 
         const bool locked = !configProblem_.empty();
-        const auto line = [&] { divider(6); };
-        line();
-        columns("recorder and file", 24,
-                [&] {
-                    ImGui::BeginDisabled(locked);
-                    section("Recorder", true, [&] { drawRecorderSection(); });
-                    ImGui::EndDisabled();
-                },
-                line, [&] { section("Settings file", true, [&] { drawConfigButton(); }); });
         ImGui::BeginDisabled(locked);
-        line();
+        divider(6);
         section("Video", true, [&] { drawVideoSection(); });
-        line();
-        columns("volume and games", 24, [&] { section("Volume", true, [&] { drawVolumeSection(); }); }, line,
-                [&] { section("Games", true, [&] { drawGamesSection(); }); });
-        line();
-        section("Behavior", true, [&] { drawBehaviorSection(); });
-        line();
+        divider(6);
+        section("Games", true, [&] { drawGamesSection(); });
+        divider(6);
+        ImGui::EndDisabled();
+        section("Behavior", true, [&] { drawBehaviorSection(locked); });
+        ImGui::BeginDisabled(locked);
+        divider(6);
         section("Exports & storage", true, [&] { drawStorageSection(); });
         ImGui::EndDisabled();
     }
@@ -3567,27 +3563,6 @@ private:
         drawFolder(true);
     }
 
-    void drawRecorderSection() {
-        const RecorderState now = recorder_.value_or(RecorderState());
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        const float dot = 4.5f * scale_, high = ImGui::GetFrameHeight(), inset = dot * 2 + 8 * scale_;
-        const bool live = recorder_ && recorder_->phase == RecorderState::Buffering;
-        if (live) ImGui::GetWindowDrawList()->AddCircleFilled({at.x + dot, at.y + high / 2}, dot, kRecording);
-        else ImGui::GetWindowDrawList()->AddCircle({at.x + dot, at.y + high / 2}, dot, faded(kMauve, 150), 0, 1.5f * scale_);
-        const std::string status = recorderStatus() + (now.path.empty() ? "" : "  \xC2\xB7  " + shortened(now.game, 40));
-        const float room = ImGui::GetContentRegionAvail().x;
-        const float text = recorder_ ? room : std::min(room, inset + ImGui::CalcTextSize(status.c_str()).x + 1);
-        ImGui::Dummy({text, high});
-        if (!now.path.empty()) ImGui::SetItemTooltip("%s", utf8(now.path).c_str());
-        textLine(at.x + inset, at.y + ImGui::GetStyle().FramePadding.y, at.x + text, kText, status);
-        if (recorder_) return;
-        ImGui::SameLine();
-        const bool starting = nowSec() < startingUntil_;
-        ImGui::BeginDisabled(starting);
-        if (primaryButton(starting ? "Starting\xE2\x80\xA6###start" : "Start recorder###start")) later_ = [this] { startRecorder(); };
-        ImGui::EndDisabled();
-    }
-
     void drawGamesSection() {
         const RecorderState now = recorder_.value_or(RecorderState());
         const bool active = !now.path.empty();
@@ -3628,13 +3603,22 @@ private:
         drawIgnored();
     }
 
-    void drawBehaviorSection() {
+    // The button on the right stays usable while the settings are locked: it is how a broken file gets fixed.
+    void drawBehaviorSection(bool locked) {
+        const char* open = "Open config.json";
+        const float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(open).x - ImGui::GetStyle().FramePadding.x * 2;
+        ImGui::BeginDisabled(locked);
         bool pause = cfg_.pauseWhenMinimized;
         if (checkbox("Pause when minimized", &pause)) change([&](Config& c) { c.pauseWhenMinimized = pause; });
         ImGui::SetItemTooltip("Keeps the buffer. Clips skip the paused time.");
         ImGui::SameLine(0, 24 * scale_);
         bool chime = cfg_.saveSound;
         if (checkbox("Sound on save", &chime)) change([&](Config& c) { c.saveSound = chime; });
+        ImGui::EndDisabled();
+        // On a line of its own where it is too narrow.
+        if (ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x + ImGui::GetStyle().ItemSpacing.x <= right) ImGui::SameLine(right);
+        if (ImGui::Button(open))
+            later_ = [f = L"\"" + file_.path().native() + L"\""] { ShellExecuteW(nullptr, L"open", L"notepad.exe", f.c_str(), nullptr, SW_SHOWNORMAL); };
     }
 
     void drawRename() {
@@ -3804,7 +3788,7 @@ private:
         ImGui::Spacing();
     }
 
-    // Which microphone shows only while one is recorded.
+    // Which microphone, and its volume, show only while one is recorded.
     void drawAudioSection() {
         drawSources();
         pairs("mic", [&] {
@@ -3823,11 +3807,7 @@ private:
                 mics.emplace_back(cfg_.microphone, utf8(cfg_.microphone) + (std::any_of(mics_.begin(), mics_.end(), same) ? "" : " (not connected)"));
             if (const auto v = choice("##mic", cfg_.microphone, mics)) change([&](Config& c) { c.microphone = *v; });
         });
-    }
-
-    // The microphone's part only while it is recorded.
-    void drawVolumeSection() {
-        pairs("sound", [&] {
+        pairs("volume", [&] {
             ImGui::TableNextColumn();
             drawVolume(0, cfg_.audio != L"none", &Config::soundVolume);
             if (cfg_.microphone == L"none") return;
@@ -3934,12 +3914,6 @@ private:
         hint("With a storage limit set, only the 15 newest exports are kept.");
     }
 
-    // Works on a broken file too, which nothing else here can repair.
-    void drawConfigButton() {
-        if (ImGui::Button("Open config.json"))
-            later_ = [f = L"\"" + file_.path().native() + L"\""] { ShellExecuteW(nullptr, L"open", L"notepad.exe", f.c_str(), nullptr, SW_SHOWNORMAL); };
-    }
-
     void drawIgnored() {
         std::wstring stop;
         const float button = ImGui::CalcTextSize("Stop ignoring").x + ImGui::GetStyle().FramePadding.x * 2;
@@ -4026,7 +4000,6 @@ private:
     bool sliding_ = false;
     double bitrate_ = 0;    // likewise, 0 = automatic
     bool bitrateHeld_ = false;
-    bool advanced_ = false;  // whether that part of the settings is open
     std::wstring lastMic_ = L"default";  // for when it is switched on again
     int recordVolume_[2] = {};  // likewise, of the PC's sound and the microphone
     bool volumeHeld_[2] = {};
