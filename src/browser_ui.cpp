@@ -1933,22 +1933,6 @@ private:
         return pressed;
     }
 
-    struct Marks {
-        size_t indexed = 0, starred = 0;
-        int64_t bytes = 0;
-        bool unstar() const { return indexed && starred == indexed; }
-    };
-    Marks marks() const {
-        Marks m;
-        for (const auto& i : items_)
-            if (marked_.contains(i.file)) {
-                m.indexed += i.indexed;
-                m.starred += i.starred;
-                m.bytes += i.bytes;
-            }
-        return m;
-    }
-
     struct Clicks {
         std::wstring opened, starred, boxed;
     };
@@ -1958,28 +1942,24 @@ private:
         const auto list = view();
         keepMarks(list);
         markKeys(list);
-        orderMarks();
         // The open clip's export can fail while the library shows.
         if (const std::string& problem = problem_.empty() ? exportFailed_ : problem_; !problem.empty()) {
             ImGui::TextColored(ImColor(kProblem), "%s", problem.c_str());
             ImGui::SetItemTooltip("%s", problem.c_str());
         }
 
-        const bool merging = canMerge(marked_.size());
         if (asList_ && !list.empty()) drawListHeader();
         const float space = ImGui::GetStyle().ItemSpacing.y, status = std::floor(ImGui::GetTextLineHeight() + 8 * scale_);
-        const float below = status + space + (merging ? mergeHeight() + space : 0);
         Clicks clicks;
         Want want;
-        ImGui::BeginChild(asList_ ? "rows" : "grid", {0, std::max(60 * scale_, ImGui::GetContentRegionAvail().y - below)});
+        ImGui::BeginChild(asList_ ? "rows" : "grid", {0, std::max(60 * scale_, ImGui::GetContentRegionAvail().y - status - space)});
         if (list.empty()) ImGui::TextDisabled(items_.empty() ? "No clips yet." : "No clips match.");
         else if (asList_) drawList(list, clicks, want);
         else drawGrid(list, clicks, want);
         ImGui::EndChild();
-        // After those on screen: what the order or the panel below needs.
-        for (const Item* i : list)
-            if (sort_ == Length || (merging && marked_.contains(i->file))) wantLength(*i, want);
-        if (merging) drawMergePanel();
+        // After those on screen: what the order needs.
+        if (sort_ == Length)
+            for (const Item* i : list) wantLength(*i, want);
         drawStatusBar(status);
         thumbs_->want(std::move(want));
 
@@ -2292,101 +2272,6 @@ private:
         }
         ImGui::SetCursorScreenPos(origin);
         ImGui::Dummy({1, y - origin.y});
-    }
-
-    // ---- several clips at once
-
-    // Clips keep their place in the panel; new ones go last, the oldest of them first.
-    void orderMarks() {
-        std::erase_if(order_, [&](const auto& f) { return !marked_.contains(f); });
-        if (order_.size() == marked_.size()) return;
-        const std::set<std::wstring> known(order_.begin(), order_.end());
-        for (auto i = items_.rbegin(); i != items_.rend(); ++i)
-            if (marked_.contains(i->file) && !known.contains(i->file)) order_.push_back(i->file);
-    }
-
-    float mergeRow() const { return std::floor(ImGui::GetTextLineHeight() + 8 * scale_); }
-    float mergeHeight() const {
-        const float rows = float(std::clamp<size_t>(marked_.size(), 3, 5)) * mergeRow();
-        const ImGuiStyle& style = ImGui::GetStyle();
-        const float actions = ImGui::GetTextLineHeight() * 2 + ImGui::GetFrameHeight() + style.ItemSpacing.y * 2 + 6 * scale_;
-        return std::ceil(std::max(rows, actions)) + style.WindowPadding.y * 2;
-    }
-
-    void drawMergePanel() {
-        std::map<std::wstring, const Item*> items;
-        for (const auto& i : items_)
-            if (marked_.contains(i.file)) items[i.file] = &i;
-        std::vector<MergePart> parts;
-        for (const auto& [file, i] : items) parts.push_back({lengthOf(*i), i->bytes});
-        const std::string summary = mergeSummary(parts);
-        const Marks m = marks();
-
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, kPanel);
-        ImGui::BeginChild("merge", {0, mergeHeight()}, ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-        ImGui::PopStyleColor();
-        const float actions = std::floor(330 * scale_), gap = std::floor(20 * scale_);
-        ImGui::BeginChild("order", {ImGui::GetContentRegionAvail().x - actions - gap, 0});
-        drawOrder(items);
-        ImGui::EndChild();
-
-        ImGui::SameLine(0, gap);
-        ImGui::BeginGroup();
-        ImGui::TextUnformatted(summary.c_str());
-        // Nothing in the app can join clips yet, so this only shows where that goes.
-        ImGui::BeginDisabled();
-        primaryButton("Merge into one clip", {actions, 0});
-        ImGui::EndDisabled();
-        ImGui::SetItemTooltip("Not available yet");
-        ImGui::PushStyleVarY(ImGuiStyleVar_FramePadding, std::floor(3 * scale_));
-        ImGui::BeginDisabled(!m.indexed);
-        if (ImGui::Button(m.unstar() ? "Remove stars###star" : "Star###star")) starMarked();
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        if (ImGui::Button("Delete")) askDiscardMarked();
-        ImGui::SetItemTooltip("Move to the Recycle Bin (Delete)");
-        ImGui::SameLine();
-        if (ImGui::Button("Clear")) marked_.clear();
-        ImGui::SetItemTooltip("Clear the selection (Esc)");
-        ImGui::PopStyleVar();
-        ImGui::EndGroup();
-        ImGui::EndChild();
-    }
-
-    // The clips in the order they are to be joined in. Drag one to move it.
-    void drawOrder(const std::map<std::wstring, const Item*>& items) {
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        const ImVec2 origin = ImGui::GetCursorScreenPos();
-        const float high = mergeRow(), all = ImGui::GetContentRegionAvail().x, line = ImGui::GetTextLineHeight();
-        size_t from = 0, to = 0;
-        for (size_t n = 0; n < order_.size(); ++n) {
-            const auto found = items.find(order_[n]);
-            if (found == items.end()) continue;
-            const Item& i = *found->second;
-            const ImVec2 at{origin.x, origin.y + float(n) * high};
-            ImGui::PushID(utf8(i.file).c_str());  // follows the clip, so a drag goes on after it moved
-            ImGui::SetCursorScreenPos(at);
-            ImGui::InvisibleButton("row", {all, high});
-            const bool held = ImGui::IsItemActive(), hover = ImGui::IsItemHovered();
-            if (held || hover) {
-                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
-                dl->AddRectFilled(at, {at.x + all, at.y + high}, held ? kPanelActive : kPanelHover, 4 * scale_);
-            }
-            if (held) {
-                from = n;
-                to = size_t(std::clamp((ImGui::GetIO().MousePos.y - origin.y) / high, 0.f, float(order_.size() - 1)));
-            }
-            const float y = at.y + std::floor((high - line) / 2), mid = at.y + high / 2;
-            for (const float d : {-4.f, 0.f, 4.f})
-                dl->AddLine({at.x + 6 * scale_, mid + d * scale_}, {at.x + 16 * scale_, mid + d * scale_}, faded(kMauve, 150), std::max(1.f, scale_));
-            dl->AddText({at.x + 26 * scale_, y}, kTaupe, std::to_string(n + 1).c_str());
-            const auto length = lengthOf(i);
-            const float right = at.x + all - 60 * scale_;
-            textLine(at.x + 54 * scale_, y, right - 10 * scale_, kText, i.name);
-            if (length) dl->AddText({right, y}, kMauve, clock(*length, false).c_str());
-            ImGui::PopID();
-        }
-        if (from != to) moveClip(order_, from, to);
     }
 
     // ---- drawing the editor
@@ -4064,7 +3949,6 @@ private:
     bool hideExports_ = false;
     std::map<std::wstring, double> lengths_;  // seconds, by Item::key
     std::set<std::wstring> marked_;  // selected in the library, for all of them at once; selected_ is another matter
-    std::vector<std::wstring> order_;  // the same clips, as they are to be joined
     std::wstring anchor_;            // where a Shift+click starts from
     struct Discard {
         std::vector<Item> clips;

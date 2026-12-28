@@ -149,21 +149,3 @@ ReplayMemory replayMemory(double bitRate, int seconds, size_t limit) {
     }
     return m;
 }
-
-std::string mergeSummary(const std::vector<MergePart>& parts) {
-    double seconds = 0;
-    int64_t bytes = 0;
-    bool timed = true;
-    for (const MergePart& p : parts) {
-        timed = timed && p.seconds;
-        seconds += p.seconds.value_or(0);
-        bytes += p.bytes;
-    }
-    return std::to_string(parts.size()) + " clips  \xC2\xB7  " + (timed ? clock(seconds, false) : "\xE2\x80\xA6") + "  \xC2\xB7  " + megabytes(bytes);
-}
-
-void moveClip(std::vector<std::wstring>& order, size_t from, size_t to) {
-    const std::wstring file = order[from];
-    order.erase(order.begin() + ptrdiff_t(from));
-    order.insert(order.begin() + ptrdiff_t(to), file);
-}

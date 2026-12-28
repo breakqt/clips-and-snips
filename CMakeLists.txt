@@ -159,7 +159,7 @@ target_link_libraries(encoder_test PRIVATE core)
 add_test(NAME encoder COMMAND encoder_test)
 add_executable(ui_helpers_test tests/ui_helpers_test.cpp src/browser_ui_helpers.cpp)
 target_link_libraries(ui_helpers_test PRIVATE core)
-foreach(part titles times storage tracks memory merge)
+foreach(part titles times storage tracks memory)
   add_test(NAME ui_${part} COMMAND ui_helpers_test ${part})
 endforeach()
 # Fails only if this PC can't record or export; warnings pass.

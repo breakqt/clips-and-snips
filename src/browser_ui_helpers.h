@@ -2,7 +2,6 @@
 // What the clip browser works out before it draws: no window, no ImGui, so tests can call it.
 #include <cstdint>
 #include <filesystem>
-#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -67,15 +66,3 @@ struct ReplayMemory {
     std::string about, warning, notice;
 };
 ReplayMemory replayMemory(double bitRate, int seconds, size_t limit);
-
-// ---- several clips at once
-
-inline bool canMerge(size_t selected) { return selected > 1; }
-
-struct MergePart {
-    std::optional<double> seconds;  // nothing if not known yet
-    int64_t bytes = 0;
-};
-std::string mergeSummary(const std::vector<MergePart>& parts);
-// Moves one clip to another place in the order; the rest keep theirs.
-void moveClip(std::vector<std::wstring>& order, size_t from, size_t to);

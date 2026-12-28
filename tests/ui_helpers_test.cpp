@@ -1,4 +1,4 @@
-// What the clip browser shows, worked out without a window: titles, times, totals, tracks, memory and the merge panel.
+// What the clip browser shows, worked out without a window: titles, times, totals, tracks and memory.
 // The argument picks one part; without it all of them run.
 #include "../src/browser_ui_helpers.h"
 #include "../src/audio_mix.h"
@@ -208,39 +208,9 @@ static void memory() {
     SAME(none.warning, "Not even 5 s fit in 4.0 GB. Lower the bitrate.");
 }
 
-// ---- several clips at once
-
-static void merge() {
-    CHECK(!canMerge(0) && !canMerge(1) && canMerge(2));  // the panel shows from two on
-    SAME(mergeSummary({}), "0 clips" DOT "0:00" DOT "0.0 MB");
-    SAME(mergeSummary({{30.4, 5'000'000}}), "1 clips" DOT "0:30" DOT "5.0 MB");
-
-    const std::vector<MergePart> clips{{30.4, 40'000'000}, {60.4, 80'000'000}, {5.4, 1'500'000}};
-    std::vector<std::wstring> order{L"0", L"1", L"2"};
-    const auto summary = [&] {
-        std::vector<MergePart> parts;
-        for (const auto& name : order) parts.push_back(clips[size_t(std::stoi(name))]);
-        return mergeSummary(parts);
-    };
-    const std::string total = "3 clips" DOT "1:36" DOT "122 MB";  // rounded once, not per clip
-    SAME(summary(), total);
-    moveClip(order, 0, 2);
-    CHECK((order == std::vector<std::wstring>{L"1", L"2", L"0"}));
-    SAME(summary(), total);
-    moveClip(order, 2, 1);
-    CHECK((order == std::vector<std::wstring>{L"1", L"0", L"2"}));
-    SAME(summary(), total);
-    moveClip(order, 1, 1);
-    CHECK((order == std::vector<std::wstring>{L"1", L"0", L"2"}));
-
-    // No total time until all lengths are known; one that can't be read counts as 0.
-    SAME(mergeSummary({{30.0, 1'000'000}, {std::nullopt, 1'000'000}}), "2 clips" DOT "\xE2\x80\xA6" DOT "2.0 MB");
-    SAME(mergeSummary({{30.0, 1'000'000}, {0.0, 1'000'000}}), "2 clips" DOT "0:30" DOT "2.0 MB");
-}
-
 int main(int argc, char** argv) {
     const struct { const char* name; void (*run)(); } parts[] = {
-        {"titles", titles}, {"times", times}, {"storage", storage}, {"tracks", tracks}, {"memory", memory}, {"merge", merge}};
+        {"titles", titles}, {"times", times}, {"storage", storage}, {"tracks", tracks}, {"memory", memory}};
     int ran = 0;
     for (const auto& p : parts) {
         if (argc > 1 && strcmp(argv[1], p.name)) continue;
