@@ -245,6 +245,7 @@ SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, cons
             Sleep(50);
             continue;
         }
+        bool encoding = false;
         try {
             if (tick > 0) fresh = capture();
             if (cap.otherGpu()) {
@@ -253,10 +254,17 @@ SessionEnd runSession(const SessionOptions& opt, const SessionHooks& hooks, cons
             }
             // Asked every time: x264 would go on encoding the last picture forever.
             check(dev->GetDeviceRemovedReason(), "GPU");
+            encoding = true;
             enc->encode(conv, fresh, tick, sink);
         } catch (const std::exception& e) {
             Sleep(200);  // the encoder can fail a moment before Windows says why
-            if (SUCCEEDED(dev->GetDeviceRemovedReason())) throw;
+            if (SUCCEEDED(dev->GetDeviceRemovedReason())) {
+                const std::string codec = enc->codec()->codec->name;
+                if (!encoding || !hooks.encoderFailed || !cfg.force.empty() || codec == "libx264") throw;
+                interrupted(("encoder " + codec + " failed while recording: " + e.what()).c_str());
+                hooks.encoderFailed(codec);
+                break;
+            }
             interrupted((std::string("the GPU was reset or removed: ") + e.what()).c_str());
             break;
         }

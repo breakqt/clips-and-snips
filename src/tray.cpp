@@ -399,6 +399,7 @@ private:
         opt.video.bitrate = int64_t(cfg_.bitrateMbps * 1e6);
         opt.video.force = utf8(cfg_.encoder);
         if (cfg_.recordCodec == L"av1") opt.video.prefer = "av1";
+        opt.video.skip = failedEncoders_;
         opt.capture = cfg_.capture == L"wgc" ? CaptureMode::Wgc : cfg_.capture == L"dda" ? CaptureMode::Dda : CaptureMode::Auto;
         opt.audio = cfg_.audio;
         opt.mic = cfg_.microphone;
@@ -417,7 +418,11 @@ private:
         hooks.softwareEncoder = [this, notice = hooks.notice] {
             if (std::exchange(toldSoftware_, true)) return;
             notice("No GPU encoder works, so the CPU is recording (1080p at most). "
-                   "Games may run slower. See ClipsAndSnips.log.");
+                   "Games may run slower. Update your graphics driver, then restart the app. See ClipsAndSnips.log.");
+        };
+        hooks.encoderFailed = [this, notice = hooks.notice](const std::string& codec) {
+            failedEncoders_.push_back(codec);
+            notice("The video encoder " + codec + " failed. Recording starts over with another one. See ClipsAndSnips.log.");
         };
         hooks.takeSave = [this] { return saveWanted_.exchange(false); };
         hooks.newClip = [this, clip] {
@@ -849,6 +854,7 @@ private:
     std::atomic<bool> stop_{false}, ready_{false}, paused_{false}, saveWanted_{false};
     SessionControls controls_;
     bool toldSoftware_ = false;  // once per run; only the recording thread uses it, and there is one at a time
+    std::vector<std::string> failedEncoders_;  // skipped until the app restarts; the recording thread adds to it, the next start reads it
     std::atomic<int64_t> bufferUsed_{0}, bufferSize_{0};
     std::atomic<int> bufferSeconds_{0}, bufferKeep_{0};
     RecorderPublisher link_;
@@ -864,10 +870,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     if (__argc > 1 && std::wstring_view(__wargv[1]) == L"--browse")
         return runBrowser(inst, show, __argc > 2 ? __wargv[2] : L"");
-    const winrt::handle once(CreateMutexW(nullptr, TRUE, kRecorderMutex));
+    winrt::handle once(CreateMutexW(nullptr, TRUE, kRecorderMutex));
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        MessageBoxW(nullptr, L"Already running. Look for the dot in the tray.", kAppName, MB_ICONINFORMATION);
-        return 0;
+        once.close();  // or this window would count as a running recorder
+        return runBrowser(inst, show, L"");
     }
     // Windows 11 slows down programs without a visible window. The recorder can't have that.
     PROCESS_POWER_THROTTLING_STATE power{PROCESS_POWER_THROTTLING_CURRENT_VERSION,

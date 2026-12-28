@@ -32,6 +32,9 @@ struct SessionHooks {
     std::function<void(const std::string&)> log;   // any thread
     std::function<void(const std::string&)> notice;  // problems to show the user; any thread, optional
     std::function<void()> softwareEncoder;         // no GPU encoder worked, so x264 records; before ready; optional
+    // This GPU encoder failed while recording, so the session ends as Interrupted: the next one should skip it.
+    // On the capture thread. Without it, or when no other encoder may be used, runSession throws instead.
+    std::function<void(const std::string& codec)> encoderFailed;
     // The rest only matter when buffering.
     std::function<bool()> takeSave;                // polled every frame; true = save a clip
     std::function<std::filesystem::path()> newClip;  // where it goes; called on the saving thread
@@ -47,7 +50,7 @@ struct SessionHooks {
 
 enum class SessionEnd {
     Done,         // stopped, the window closed, or the time was up
-    Interrupted,  // sleep, a GPU reset or another GPU's monitor: start a new session
+    Interrupted,  // sleep, a GPU reset, another GPU's monitor or a failed encoder: start a new session
 };
 
 // Captures one window until it closes or `stop` is set. Throws if it can't.

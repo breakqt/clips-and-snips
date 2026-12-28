@@ -3,7 +3,7 @@
 A small, local-only replay clipper for Windows: a RAM-only buffer, a save hotkey, separate sound tracks, per-game folders, quick trimming and small exports. Called Clipper until 2026-12-26. All milestones are done; the history is in git.
 
 ## Next
-- [x] **Swap FFmpeg to the BtbN `n9.1` build** (win64, GPL, shared): `n9.1-63-g97bfcd7fe3` from `autobuild-2026-12-27-12-42`, all 13 tests pass. The exact tag, URL and checksum are in `README.txt`; update them with every swap. The zip is kept in `third_party/_dl`.
+- [x] **Swap FFmpeg to the BtbN `n9.1` build** (win64, GPL, shared): `n9.1-63-g97bfcd7fe3` from `autobuild-2026-12-27-12-42`, all 13 tests pass. The exact tag, commits and checksum are in `README.txt`; update them with every swap. The zip is kept in `third_party/_dl`.
 - [ ] Run `ClipsAndSnips-cli --hw-test --bench` on the new FFmpeg while no game is running. Then the rollback, `third_party/_dl/ffmpeg-9.1-full_build-shared.zip`, can go.
 
 ## Decisions
@@ -12,7 +12,7 @@ A small, local-only replay clipper for Windows: a RAM-only buffer, a save hotkey
 - **Interruptions:** sleep, a driver reset or a move to another GPU ends the recording and starts an empty buffer.
 - **One exe, two processes.** The tray recorder stays small; the window (`--browse`) can crash without losing the buffer. It reads the recorder's state from shared memory it can't write to.
 - **`config.json` is the storage, the window is the way to change it.** Both processes edit it and `clips.json` under a lock, starting from what is on disk.
-- **Frames stay on the GPU** from capture to encoder, 60 fps by default. Encoders are chosen by a test encode, not the GPU's name: the game GPU's own, another GPU's, then x264. H.264 by default, HEVC above 4096 wide, AV1 optional at 70% of the bitrate.
+- **Frames stay on the GPU** from capture to encoder, 60 fps by default. Encoders are chosen by a test encode, not the GPU's name: the game GPU's own, another GPU's, then x264. One that fails while recording is skipped until the app restarts. H.264 by default, HEVC above 4096 wide, AV1 optional at 70% of the bitrate.
 - **Buffer:** encoded packets in one locked block, sized at 1.4x the bitrate, at most 4 GB or a quarter of the PC's RAM.
 - **Sound:** a clip starts with a mix, because most players only play the first track; the separate tracks follow. Sources are system, game only, game + Discord, or none, plus the microphone. A lost device is filled with silence and reopened.
 - **Game detection:** by path only, from Steam, Epic, GOG, Battle.net, Xbox and Windows' own list. Choices are remembered per exe.

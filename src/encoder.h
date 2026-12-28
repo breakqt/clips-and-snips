@@ -11,6 +11,7 @@ struct EncoderConfig {
     int64_t bitrate = 0;  // 0 = pick from size and fps
     std::string force;    // e.g. "libx264"; empty = auto-detect
     std::string prefer;   // e.g. "av1": tried first on the game's GPU, then the usual order
+    std::vector<std::string> skip;  // e.g. "h264_nvenc": passed over when auto-detecting; x264 never is
     bool fromMemory = false;  // for an export: pictures come as NV12 in system memory, and x264 isn't capped
 };
 

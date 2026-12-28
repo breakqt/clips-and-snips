@@ -6,6 +6,7 @@
 #include "../src/ff_log.h"
 #include "../src/exporter.h"
 #include "../src/media_file.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
@@ -182,6 +183,18 @@ int wmain(int argc, wchar_t** argv) {
         const auto back = Encoder::open(g_dev.get(), cfg, logLine);
         CHECK(back->codec()->codec->name == normal && back->codec()->bit_rate == usual->codec()->bit_rate);
         replay(*back, AV_CODEC_ID_H264, dir, nullptr);
+
+        // Encoders that failed while recording are passed over, down to x264, which never is.
+        EncoderConfig next = cfg;
+        next.prefer = "av1";
+        for (int i = 0; i < 10; ++i) {
+            const std::string name = Encoder::open(g_dev.get(), next, logLine)->codec()->codec->name;
+            CHECK(name == "libx264" || std::find(next.skip.begin(), next.skip.end(), name) == next.skip.end());
+            next.skip.push_back(name);
+        }
+        CHECK(next.skip.back() == "libx264");
+        next.force = normal;  // one chosen by hand is used anyway
+        CHECK(Encoder::open(g_dev.get(), next, logLine)->codec()->codec->name == normal);
 
         cfg.prefer = "av1";
         const auto av1 = Encoder::open(g_dev.get(), cfg, logLine);

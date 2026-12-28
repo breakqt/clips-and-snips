@@ -48,6 +48,7 @@ std::vector<Encoder::Candidate> Encoder::candidates(ID3D11Device* dev, const Enc
         if (std::none_of(out.begin(), out.end(), [&](const Candidate& c) { return c.codec == name; }))
             out.push_back({name, false});
     }
+    std::erase_if(out, [&](const Candidate& c) { return std::find(cfg.skip.begin(), cfg.skip.end(), c.codec) != cfg.skip.end(); });
     out.push_back({"libx264", false});
     return out;
 }

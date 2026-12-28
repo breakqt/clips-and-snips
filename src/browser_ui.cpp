@@ -394,7 +394,9 @@ public:
             finishExport();  // here as well as in draw(), which a minimized window never gets to
             const bool hidden = IsIconic(wnd_) || occluded_;
             const bool metering = !hidden && tab_ == Tab::Settings && recorder_ && recorder_->phase == RecorderState::Buffering;
-            if (updateMeters(metering)) busy_ = std::max(busy_, 1);
+            // Slower behind another window, such as a game: Windows doesn't say when this one is covered.
+            const double meterStep = GetForegroundWindow() == wnd_ ? 0.033 : 0.25;
+            if (updateMeters(metering, meterStep)) busy_ = std::max(busy_, 1);
             const bool playing = player_ && player_->playing();
             if (player_ && player_->update() && player_->picture()) {
                 picture_->set(player_->picture(), player_->size());
@@ -415,7 +417,7 @@ public:
             HANDLE handles[2];
             DWORD count = 0;
             if (watch_ != INVALID_HANDLE_VALUE) handles[count++] = watch_;
-            DWORD nap = hidden ? (playing ? 15 : 200) : metering ? 33 : rescanAt_ ? 50 : exporting_ ? 100 : 500;
+            DWORD nap = hidden ? (playing ? 15 : 200) : metering ? DWORD(meterStep * 1000) : rescanAt_ ? 50 : exporting_ ? 100 : 500;
             if (playing && !hidden) {
                 // Timeouts are only good to 15 ms.
                 const double wait = std::max(0.0, fresh_ ? due - nowSec() : std::min(due - nowSec(), player_->untilNext()));
@@ -993,7 +995,7 @@ private:
     bool settingsShown() const { return tab_ == Tab::Settings || settingUp(); }
 
     void restartSetup() {
-        setupStart_ = true;
+        setupStart_ = cfg_.startWithWindows;
         listening_ = false;
         hotkeyNote_.clear();
         change([](Config& c) { c.setupDone = false; });
@@ -1008,12 +1010,12 @@ private:
         if (!settingsProblem_.empty()) problem_ = settingsProblem_;  // the other isn't shown in the library
     }
 
-    // Up at once, down at 40 dB a second. True if there is something new to draw.
-    bool updateMeters(bool live) {
+    // Up at once, down at 40 dB a second. True if there is something new to draw. step: seconds between updates.
+    bool updateMeters(bool live, double step) {
         const double now = nowSec();
         if (live && now < metersAt_) return false;
-        const float fall = float(std::min(now - metersAt_ + 0.033, 1.0) * 40);
-        metersAt_ = now + 0.033;
+        const float fall = float(std::min(now - metersAt_ + step, 1.0) * 40);
+        metersAt_ = now + step;
         const RecorderLevels levels = live ? readLevels() : RecorderLevels();
         const auto old = meters_;
         const auto next = [&](std::optional<float>& shown, float peak) {
@@ -1633,6 +1635,7 @@ private:
         } else if (tab_ == Tab::Editor) {
             drawEditor();
         } else {
+            drawSettingsProblems();
             ImGui::BeginChild("settings");
             drawSettings();
             ImGui::EndChild();
@@ -1764,7 +1767,7 @@ private:
         } else {
             ImGui::TextUnformatted(recorderStatus().c_str());
             if (recorder_) {
-                hint("Games are picked up a few seconds after you switch to them.");
+                hint("Games are picked up a few seconds after you switch to them. If one isn't, choose it in Settings under Advanced, Games, Record.");
             } else {
                 const bool starting = nowSec() < startingUntil_;
                 const char* text = starting ? "Starting\xE2\x80\xA6###start" : "Start recorder###start";
@@ -1783,7 +1786,7 @@ private:
             thinBar(float(double(now.bufferUsed) / double(now.bufferSize)));
             ImGui::TextDisabled("%d of %d s  \xC2\xB7  %lld of %lld MB of RAM", now.bufferSeconds, now.bufferKeep, mb(now.bufferUsed), mb(now.bufferSize));
         }
-        if (recorder_) hint("To stop: right-click the tray dot, Exit.");
+        if (recorder_) hint("To stop: right-click the tray icon, Exit.");
     }
 
     // As wide as there is room.
@@ -1981,7 +1984,7 @@ private:
         Clicks clicks;
         Want want;
         ImGui::BeginChild(asList_ ? "rows" : "grid", {0, std::max(60 * scale_, ImGui::GetContentRegionAvail().y - status - space)});
-        if (list.empty()) ImGui::TextDisabled(items_.empty() ? "No clips yet." : "No clips match.");
+        if (list.empty()) hint(items_.empty() ? ("No clips yet. Play a game, then press " + utf8(cfg_.hotkey) + " to save one.").c_str() : "No clips match.");
         else if (asList_) drawList(list, clicks, want);
         else drawGrid(list, clicks, want);
         ImGui::EndChild();
@@ -3467,14 +3470,26 @@ private:
         ImGui::EndChild();
     }
 
-    void drawSettings() {
+    // Centred, no wider than reads well.
+    void beginForm(const char* id) const {
         const float all = ImGui::GetContentRegionAvail().x, width = std::floor(std::min(all, 1200 * scale_));
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::floor((all - width) / 2));
-        ImGui::BeginChild("form", {width, 0}, ImGuiChildFlags_AutoResizeY);
+        ImGui::BeginChild(id, {width, 0}, ImGuiChildFlags_AutoResizeY);
+    }
+
+    // Above the part that scrolls, so they are seen from anywhere in it.
+    void drawSettingsProblems() const {
+        if (configProblem_.empty() && settingsProblem_.empty()) return;
+        beginForm("problems");
         if (!configProblem_.empty())
             warning("Settings are locked, config.json has an error: " + configProblem_ +
                     ". Fix it under Advanced, or delete the file.");
         if (!settingsProblem_.empty()) warning(settingsProblem_);
+        ImGui::EndChild();
+    }
+
+    void drawSettings() {
+        beginForm("form");
         ImGui::BeginDisabled(!configProblem_.empty());
         columns("cards", 10, [&] { card("general card", [&] { section("General", true, [&] { drawGeneralSection(); }); }); }, [] {},
                 [&] { card("audio card", [&] { section("Audio", false, [&] { drawAudioSection(); }); }); });
@@ -3526,6 +3541,7 @@ private:
             drawHotkey();
             checkbox("Start with Windows", &setupStart_);
             ImGui::SetItemTooltip("Minimized to the tray.");
+            micSwitch("Record mic");
             label("Discord size limit");
             drawSizeCaps();
             divider(6);
@@ -3788,14 +3804,18 @@ private:
         ImGui::Spacing();
     }
 
+    void micSwitch(const char* name) {
+        bool mic = cfg_.microphone != L"none";
+        if (mic) lastMic_ = cfg_.microphone;
+        if (checkbox(name, &mic)) change([&](Config& c) { c.microphone = mic ? lastMic_ : L"none"; });
+    }
+
     // Which microphone, and its volume, show only while one is recorded.
     void drawAudioSection() {
         drawSources();
         pairs("mic", [&] {
             ImGui::TableNextColumn();
-            bool mic = cfg_.microphone != L"none";
-            if (mic) lastMic_ = cfg_.microphone;
-            if (checkbox("Record mic (own track)", &mic)) change([&](Config& c) { c.microphone = mic ? lastMic_ : L"none"; });
+            micSwitch("Record mic (own track)");
             if (cfg_.microphone == L"none") return;
             ImGui::TableNextColumn();
             label("Microphone");
@@ -3814,7 +3834,7 @@ private:
             ImGui::TableNextColumn();
             drawVolume(1, true, &Config::microphoneVolume);
         });
-        hint("Volume changes only affect new recordings.");
+        hint("Volume changes apply from now on. Changing the source or mic mid-game restarts the buffer.");
     }
 
     void drawVideoSection() {
@@ -3849,7 +3869,7 @@ private:
             if (ImGui::IsItemDeactivatedAfterEdit() && bitrate_ != cfg_.bitrateMbps) change([&](Config& c) { c.bitrateMbps = bitrate_; });
             ImGui::SetItemTooltip("Far left: automatic, by resolution");
         });
-        hint("Changing these, replay length or sound sources mid-game restarts the buffer.");
+        hint("Changing these, replay length, the sound source or the mic mid-game restarts the buffer.");
     }
 
     // full: with the buttons beside "Change", which the setup leaves out.
