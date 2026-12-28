@@ -1492,7 +1492,7 @@ private:
             exported_ = exportTo_;
             if (copied) exportSaid_ = "Copied \xC2\xB7 " + megabytes(result_.bytes);
         } else note_ = (copied ? "Exported and copied " : "Exported ") + utf8(exportTo_.filename());
-        if (exportError_.empty() && exportingAs_ == Preset::Discord) pruneExports();
+        if (exportError_.empty() && exportingAs_ == Preset::Discord && cfg_.storageLimitGB > 0) pruneExports();
     }
 
     // What can't be deleted now goes after a later export.
@@ -3824,7 +3824,7 @@ private:
                 if (ImGui::Button("Use default")) later_ = [this] { setFolder(L""); };
             }
         });
-        hint("Only the 15 newest exports are kept.");
+        hint("With a storage limit set, only the 15 newest exports are kept.");
         ImGui::EndDisabled();
         // Works on a broken file too, which nothing else here can repair.
         if (ImGui::Button("Open config.json"))

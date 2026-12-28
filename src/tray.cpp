@@ -120,7 +120,7 @@ public:
         detector_.scan();
         scanned_ = nowSec();
         loadConfig(true);
-        pruneExports();
+        if (cfg_.storageLimitGB > 0) pruneExports();
         SetTimer(wnd_, 1, 1000, nullptr);
         // Laptops with modern standby only tell programs that ask.
         power_ = RegisterSuspendResumeNotification(wnd_, DEVICE_NOTIFY_WINDOW_HANDLE);

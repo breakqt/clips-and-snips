@@ -15,7 +15,7 @@ A small, local-only replay clipper for Windows: a RAM-only buffer, a save hotkey
 - **Buffer:** encoded packets in one locked block, sized at 1.4x the bitrate, at most 4 GB or a quarter of the PC's RAM.
 - **Sound:** a clip starts with a mix, because most players only play the first track; the separate tracks follow. Sources are system, game only, game + Discord, or none, plus the microphone. A lost device is filled with silence and reopened.
 - **Game detection:** by path only, from Steam, Epic, GOG, Battle.net, Xbox and Windows' own list. Choices are remembered per exe.
-- **Deleting:** the storage limit is off until set, and removes only the oldest unstarred clips the app recorded. Only the 15 newest exports are kept.
+- **Deleting:** the storage limit is off until set, and removes only the oldest unstarred clips the app recorded. With a limit set, only the 15 newest exports are kept; with it off, none are deleted.
 - **Exports:** the window offers Discord and YouTube. Lossless and separate tracks remain in `exporter`, used only by tests. Discord is two-pass x264 or SVT-AV1 under 20, 50 or 100 MB, dropping frame rate before resolution, with sound at -16 LUFS (at most +12 dB). YouTube is a GPU encode with at least 1440 lines and 24 Mbps. Sound stays at 192 kbps, because FFmpeg's AAC encoder can hang at 384.
 - **Private and portable:** no networking code. Settings, log and crash dumps sit beside the exe. FFmpeg ships with the app; its GPL build means a distributed app must be GPL-compatible.
 - **Old names kept on purpose:** the hidden mutex and window classes, so an old copy and a new one never record at once, and `Videos\Clipper` if that folder exists.
@@ -33,11 +33,11 @@ Contrast is WCAG, on the window / on panels. Text needs 4.5, controls 3.
 
 | Role | Colour | Contrast |
 |---|---|---|
-| Window, panels | `#332e3c`, `#3e3849` | |
-| Text, primary button | `#d8d4f2` lavender | 9.2 / 7.8 |
-| Secondary text, borders | `#c4b2bc` mauve | 6.5 / 5.6 |
-| Hints | `#a29587` taupe | 4.5 / 3.8 |
-| Selected rows, controls that are on | `#846c5b` brown, white text on it 4.9 | 2.7 / 2.3 |
+| Window, panels | `#26222f`, `#302b3b` | |
+| Text, primary button | `#d8d4f2` lavender | 10.8 / 9.5 |
+| Secondary text, borders | `#bdb5ca` mauve | 7.9 / 6.9 |
+| Hints | `#a29587` taupe | 5.3 / 4.7 |
+| Selected rows, controls that are on | `#846c5b` brown, white text on it 4.9 | 3.2 / 2.8 |
 
 ## Tests
 13 CTest entries, none of which opens a window: `audio`, `buffer`, `library`, `mix`, `picture`, `export`, `encoder`, `ui_titles`, `ui_times`, `ui_storage`, `ui_tracks`, `ui_memory` and `hardware` (`ClipsAndSnips-cli --hw-test`). Not registered: `player_test` needs a clip; `swap_test` needs real sound devices; `fullscreen_window` and `flash_beep` open windows.
