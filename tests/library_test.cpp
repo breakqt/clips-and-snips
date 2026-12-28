@@ -253,7 +253,10 @@ static void library(const fs::path& root) {
     CHECK(stars(ClipLibrary(root)) == before + 2);
     other.setStarred(two, false);
     CHECK(stars(ClipLibrary(root)) == before);
-    CHECK(ClipLibrary::exportPath(root, L"New\\New 2027.mp4") == root / L"Exports" / L"New 2027 trim.mp4");
+    CHECK(ClipLibrary::exportPath(root, L"New 2027 trim") == root / L"Exports" / L"New 2027 trim.mp4");
+    put(root / L"Exports" / L"New 2027 trim.mp4", 10);
+    CHECK(ClipLibrary::exportPath(root, L"New 2027 trim") == root / L"Exports" / L"New 2027 trim (2).mp4");
+    fs::remove(root / L"Exports" / L"New 2027 trim.mp4");
 
     // An index that points outside the folder must not delete anything there.
     put(root / L"precious.mp4", 10);

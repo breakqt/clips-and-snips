@@ -860,6 +860,7 @@ private:
                 if (held && lower(from) == lower(held->file)) now = to;
             if (held) {
                 takeBack(*held, now);
+                if (nameClip_ == held->file) nameClip_ = now;  // a name typed for the export stays
                 std::tie(exported_, exportFailed_, exportSaid_) = result;
             }
             for (const auto& [from, to] : m.files)
@@ -1371,12 +1372,30 @@ private:
     int64_t sizeLimit(Preset preset) const { return preset == Preset::Compressed ? std::llround(customLimitMB_ * 1e6) : limitBytes_; }
     bool encodesAv1(Preset preset) const { return preset == Preset::Compressed ? customAv1_ : av1_; }
 
-    // An unused name in the folder for exports.
-    fs::path exportPath(Preset preset) const {
+    // Without .mp4.
+    std::wstring usualExportName(Preset preset) const {
         const std::wstring suffix = preset == Preset::Original  ? L"trim"
                                     : preset == Preset::YouTube ? L"YouTube"
                                                                 : wide(limitText(sizeLimit(preset))) + (encodesAv1(preset) ? L" AV1" : L"");
-        return ClipLibrary::exportPath(library_.root(), library_.root() / selected_, suffix);
+        return fs::path(selected_).stem().native() + L" " + suffix;
+    }
+
+    // An unused path in the folder for exports, with the name in the box.
+    fs::path exportPath(Preset preset) const {
+        return ClipLibrary::exportPath(library_.root(), exportStem(wide(exportName_), usualExportName(preset)));
+    }
+
+    // Another clip or preset starts from its usual name. Another size limit or codec leaves a typed one alone.
+    void drawExportName() {
+        const std::wstring usual = usualExportName(preset_);
+        const bool other = nameClip_ != selected_ || namePreset_ != preset_;
+        if (other || (usual != nameUsual_ && wide(exportName_) == nameUsual_)) setText(exportName_, usual);
+        nameClip_ = selected_;
+        namePreset_ = preset_;
+        nameUsual_ = usual;
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputTextWithHint("##exportName", utf8(usual).c_str(), exportName_, sizeof exportName_);
+        ImGui::SetItemTooltip("File name. Empty = the usual one.");
     }
 
     void saveAs(Preset preset) {
@@ -2952,6 +2971,7 @@ private:
         }
 
         divider(3 + air / scale_);
+        drawExportName();
         drawForecast(preset_ == Preset::Original  ? losslessForecast(unmuted)
                      : preset_ == Preset::YouTube ? youTubeForecast()
                                                   : sizedForecast());
@@ -3998,6 +4018,9 @@ private:
     std::atomic<bool> cancel_{false};
     Preset preset_ = Preset::Original, exportingAs_ = Preset::Original;  // the second: the export that runs or ran last
     bool compress_ = false, customAv1_ = false;  // of the custom export
+    NameText exportName_ = "";  // as typed; the rest is what it was last filled in for
+    std::wstring nameClip_, nameUsual_;
+    Preset namePreset_ = Preset::Original;
     double customLimitMB_ = 50;
     bool av1_;                                                           // these two are the settings, for Discord
     int64_t limitBytes_;

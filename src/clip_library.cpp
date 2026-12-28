@@ -56,9 +56,9 @@ fs::path ClipLibrary::newClipPath(const fs::path& root, const std::wstring& game
     return unused(root / name, name + when);
 }
 
-fs::path ClipLibrary::exportPath(const fs::path& root, const fs::path& clip, const std::wstring& suffix) {
+fs::path ClipLibrary::exportPath(const fs::path& root, const std::wstring& stem) {
     fs::create_directories(root / L"Exports");
-    return unused(root / L"Exports", clip.stem().native() + L" " + suffix);
+    return unused(root / L"Exports", stem);
 }
 
 namespace {

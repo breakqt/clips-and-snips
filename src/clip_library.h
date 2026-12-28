@@ -31,9 +31,8 @@ public:
 
     explicit ClipLibrary(std::filesystem::path root);
     const std::filesystem::path& root() const { return root_; }
-    // Unused name for an export, in a folder of its own. Exports are never in the index.
-    static std::filesystem::path exportPath(const std::filesystem::path& root, const std::filesystem::path& clip,
-                                            const std::wstring& suffix = L"trim");
+    // Unused path for an export of this name (without .mp4), in a folder of its own. Exports are never in the index.
+    static std::filesystem::path exportPath(const std::filesystem::path& root, const std::wstring& stem);
 
     // An index was unreadable and set aside. Any call that changes something can find that out, as can refresh().
     bool damaged() const { return damaged_; }

@@ -48,6 +48,15 @@ static void titles() {
     // With words after the time it was renamed, unless it is an export.
     SAME(title(L"League of Legends 2026-12-26 20-37-20 baron steal.mp4", lol), "League of Legends 2026-12-26 20-37-20 baron steal");
     SAME(title(L"2026-12-26 20-37-20.mp4", lol), "2026-12-26 20-37-20");
+
+    // The name typed for an export.
+    CHECK(exportStem(L" a\\b/c*d?e\"f<g>h|i. ", L"usual") == L"abcdefghi");
+    CHECK(exportStem(L"Ace: round 2", L"usual") == L"Ace - round 2");
+    CHECK(exportStem(L"Baron.MP4", L"usual") == L"Baron");
+    CHECK(exportStem(L"con", L"usual") == L"_con");
+    for (const wchar_t* blank : {L"", L"   ", L"?:*", L".mp4"}) CHECK(exportStem(blank, L"usual") == L"usual");
+    const std::wstring longest(200, L'x');
+    CHECK(exportStem(longest, longest) == longest);
 }
 
 // ---- times

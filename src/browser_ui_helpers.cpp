@@ -73,6 +73,14 @@ std::string titleOf(const std::wstring& stem, const std::wstring& game, bool exp
     return utf8(m[1] == ClipLibrary::folderName(game) ? game : m[1].str() + m[2].str());
 }
 
+std::wstring exportStem(std::wstring typed, const std::wstring& usual) {
+    while (!typed.empty() && typed.back() == L' ') typed.pop_back();
+    if (typed == usual) return usual;  // folderName() would cut a long one
+    if (lower(typed).ends_with(L".mp4")) typed.resize(typed.size() - 4);
+    if (typed.find_first_not_of(L" .<>:\"/\\|?*") == std::wstring::npos) return usual;
+    return ClipLibrary::folderName(typed, 150);
+}
+
 double clampIn(double t, double out, double frame) { return std::clamp(t, 0.0, std::max(0.0, out - frame)); }
 double clampOut(double t, double in, double frame, double length) { return std::clamp(t, std::min(in + frame, length), length); }
 

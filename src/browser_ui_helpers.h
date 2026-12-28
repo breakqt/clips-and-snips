@@ -21,6 +21,8 @@ std::string shortened(std::wstring s, size_t max);
 // The game of a clip that still has the name it was saved with, or else the name as it is.
 // An export's name goes on after that of its clip.
 std::string titleOf(const std::wstring& stem, const std::wstring& game, bool exported);
+// The name for an export, without .mp4: what was typed, less what a file name can't have, or `usual` if nothing is left.
+std::wstring exportStem(std::wstring typed, const std::wstring& usual);
 
 // ---- the trim
 
